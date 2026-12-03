@@ -84,6 +84,16 @@ export async function sealedPost(path, purpose, payload) {
   }
 }
 
+export async function get(path) {
+  let r;
+  try {
+    r = await fetch(path, { credentials: "same-origin", cache: "no-store" });
+  } catch {
+    throw new ApiError("Pas de connexion Internet", 0);
+  }
+  return parse(r);
+}
+
 export async function logout() {
   try {
     await post("/api/session/logout", {});

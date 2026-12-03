@@ -9,12 +9,12 @@ const ATTRS = new Set([
   "id", "class", "type", "name", "value", "placeholder", "autocomplete", "inputmode", "enterkeyhint", "for",
   "role", "tabindex", "title", "min", "max", "step", "minlength", "maxlength", "spellcheck", "autocapitalize",
   "aria-label", "aria-live", "aria-expanded", "aria-controls", "aria-hidden", "aria-current", "aria-describedby",
-  "aria-invalid", "aria-busy", "aria-selected", "data-tab", "data-k",
+  "aria-invalid", "aria-busy", "aria-selected", "data-tab", "data-k", "rows", "accept",
   // SVG
   "viewBox", "d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "width", "height", "points",
   "fill", "stroke", "stroke-width", "stroke-linecap", "preserveAspectRatio", "text-anchor", "focusable",
 ]);
-const BOOL = new Set(["disabled", "checked", "required", "open", "hidden", "autofocus", "selected", "readonly"]);
+const BOOL = new Set(["disabled", "checked", "required", "open", "hidden", "autofocus", "selected", "readonly", "multiple"]);
 
 function safeHref(v) {
   const s = String(v);

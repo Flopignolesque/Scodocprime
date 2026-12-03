@@ -231,6 +231,58 @@ const lb = await call(a, "GET", "/leaderboard");
 ok(lb.rows.length >= 3 && lb.rows[0].balance >= lb.rows[1].balance && lb.me, "classement trié, avec mon rang");
 ok(Object.keys(lb.rows[0]).sort().join() === "balance,pseudo,rank", "le classement ne contient que pseudo et solde");
 
+console.log("Quêtes");
+NOW = Date.parse("2026-12-09T09:00:00Z");
+const D = await call(null, "POST", "/register", { pseudo: "Dora" + uniq });
+const dd = D.token;
+let q = await call(dd, "GET", "/quests");
+ok(q.daily.length === 3 && new Set(q.daily.map((x) => x.id)).size === 3 && q.weekly.goal === 5, "3 quêtes du jour différentes + 1 de la semaine");
+ok((await call(dd, "GET", "/quests")).daily.map((x) => x.id).join() === q.daily.map((x) => x.id).join(), "même tirage toute la journée");
+const doQuest = async (id) => {
+  for (let i = 0; i < 3; i++) {
+    if (id === "daily") await call(dd, "POST", "/daily");
+    if (id.startsWith("roulette")) await call(dd, "POST", "/roulette/spin", { bets: [{ type: "red", amount: 1 }] });
+    if (id.startsWith("bj")) {
+      const g = await call(dd, "POST", "/bj/solo/start", { bet: 1 });
+      if (g.game && g.game.status === "playing") await call(dd, "POST", "/bj/solo/stand");
+    }
+  }
+};
+const easy = q.daily.find((x) => ["daily", "roulette3", "bj1", "bj3"].includes(x.id));
+if (easy) {
+  ok((await call(dd, "POST", `/quests/${easy.id}/claim`)).status === 400, "quête pas finie : pas de récompense");
+  await doQuest(easy.id);
+  const before = (await call(dd, "GET", "/me")).balance;
+  const cl = await call(dd, "POST", `/quests/${easy.id}/claim`);
+  ok(cl.reward > 0 && cl.balance === before + cl.reward, "quête finie : récompense créditée");
+  ok((await call(dd, "POST", `/quests/${easy.id}/claim`)).status === 409, "pas deux fois la même récompense");
+} else ok(true, "(aucune quête facile tirée aujourd'hui)");
+ok((await call(dd, "POST", "/quests/wager2/claim")).status >= 400, "quête non tirée ou non finie : refusée");
+for (let i = 0; i < 5; i++) {
+  await call(dd, "POST", "/daily");
+  NOW += 24 * H;
+}
+NOW -= 24 * H;
+q = await call(dd, "GET", "/quests");
+ok(q.weekly.progress >= 1, "quête de la semaine : progression comptée");
+
+console.log("Suppression de compte");
+const E = await call(null, "POST", "/register", { pseudo: "Eve" + uniq });
+const e = E.token;
+const ge = await call(e, "POST", "/groups", { name: "Groupe Eve" });
+await call(dd, "POST", "/groups/join", { code: ge.code });
+const be = await call(e, "POST", "/bets", { groupId: ge.id, kind: "libre", question: "Qui gagne le match ?", choices: ["A", "B"], closesAt: NOW + 48 * H });
+const balD = (await call(dd, "GET", "/me")).balance;
+await call(dd, "POST", `/bets/${be.bet.id}/wager`, { prediction: 0, stake: 5 });
+await call(e, "POST", "/friends/request", { pseudo: "Dora" + uniq });
+ok((await call(e, "POST", "/me/delete", {})).status === 400, "suppression sans confirmation : refusée");
+const del = await call(e, "POST", "/me/delete", { confirm: "SUPPRIMER" });
+ok(del.deleted === true, "compte supprimé");
+ok((await call(e, "GET", "/me")).status === 401, "l'ancien code ne marche plus");
+ok((await call(dd, "GET", "/me")).balance === balD, "mise sur le pari du compte supprimé : remboursée");
+ok((await call(dd, "GET", "/friends")).incoming.length === 0, "demande d'ami du compte supprimé : effacée");
+ok((await call(null, "POST", "/register", { pseudo: "Eve" + uniq })).token, "le pseudo est de nouveau libre");
+
 console.log("Anti-spam");
 let limited = false;
 for (let i = 0; i < 130; i++) {

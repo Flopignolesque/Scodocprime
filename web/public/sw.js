@@ -1,5 +1,5 @@
 // Service worker : met en cache UNIQUEMENT les fichiers du site, jamais les réponses /api (notes, sessions).
-const VERSION = "sp-v2";
+const VERSION = "sp-v3";
 const SHELL = [
   "/", "/index.html", "/css/app.css", "/manifest.webmanifest", "/fonts/bricolage.woff2",
   "/js/app.js", "/js/api.js", "/js/dom.js", "/js/envelope.js", "/js/vault.js", "/js/state.js", "/js/notes.js",
@@ -34,5 +34,40 @@ self.addEventListener("fetch", (ev) => {
         return res;
       })
       .catch(() => caches.match(ev.request).then((r) => r || caches.match("/"))),
+  );
+});
+
+// Notifications : texte court venant de notre serveur, affiché tel quel (jamais interprété comme du HTML).
+self.addEventListener("push", (ev) => {
+  let d = {};
+  try {
+    d = ev.data ? ev.data.json() : {};
+  } catch {
+    d = {};
+  }
+  const url = typeof d.url === "string" && /^\/[a-z0-9/#-]*$/i.test(d.url) ? d.url : "/";
+  ev.waitUntil(
+    self.registration.showNotification(String(d.title || "ScoDoc Prime").slice(0, 80), {
+      body: String(d.body || "").slice(0, 180),
+      tag: String(d.tag || "sp").slice(0, 32),
+      icon: "/icons/icon-192.png",
+      data: { url },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (ev) => {
+  ev.notification.close();
+  const url = (ev.notification.data && ev.notification.data.url) || "/";
+  ev.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const c of list) {
+        if (new URL(c.url).origin === self.location.origin && "focus" in c) {
+          c.navigate(url).catch(() => {});
+          return c.focus();
+        }
+      }
+      return self.clients.openWindow(url);
+    }),
   );
 });

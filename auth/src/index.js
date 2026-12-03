@@ -7,6 +7,7 @@
 import { AuthError, CasSession, getData } from "./cas.js";
 import { CryptoError, hmacHex, openEnvelope, publicKey, seal, unseal } from "./crypto.js";
 import { current, releve, semestres } from "./releve.js";
+import { NotifyError, noteHashes, rewrap, unwrapCreds, wrapCreds } from "./notify.js";
 
 const MIN = 60 * 1000;
 const SEAL_TTL = 30 * 24 * 60 * MIN;
@@ -76,6 +77,7 @@ async function purge(env, now) {
   await env.AUTH_DB.batch([
     env.AUTH_DB.prepare("DELETE FROM nonces WHERE exp < ?").bind(now),
     env.AUTH_DB.prepare("DELETE FROM rl WHERE exp < ?").bind(now),
+    env.AUTH_DB.prepare("DELETE FROM alerts WHERE bucket < ?").bind(Math.floor(now / (10 * MIN)) - 144),
   ]);
 }
 
@@ -220,17 +222,141 @@ async function loginOrRefresh(req, env, now, purpose) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Option « notifications site fermé »
+// ---------------------------------------------------------------------------
+
+const NOTIFY_STALE = 14 * 24 * 60 * MIN; // jamais vérifié depuis 14 jours (session disparue) : effacé
+
+/** Activation : le navigateur envoie son blob scellé dans une enveloppe neuve (ts + nonce). */
+async function notifyEnable(req, env, now) {
+  const { pub, ip } = sessionInfo(req);
+  const envelope = await readEnvelope(req);
+  const ipKey = "ip:" + (await hmacHex(env, "ip", ip));
+  if ((await bump(env, "n:" + pub, LIMITS.userTry, now)) > LIMITS.userTry.max) throw new HttpError(429, MSG.rate);
+  if ((await bump(env, ipKey, LIMITS.ipTry, now)) > LIMITS.ipTry.max) throw new HttpError(429, MSG.rate);
+  let payload;
+  try {
+    payload = await openEnvelope(env, envelope, "notify", pub, now, await useNonceFactory(env));
+  } catch (e) {
+    if (e instanceof CryptoError) throw new HttpError(400, e.message === "expired" ? MSG.expired : MSG.invalid);
+    throw e;
+  }
+  let creds;
+  try {
+    creds = await unseal(env, payload.sealed, pub, now);
+  } catch {
+    throw new HttpError(401, MSG.relogin, { relogin: true });
+  }
+  payload.sealed = null;
+  try {
+    const stored = await wrapCreds(env, pub, creds); // AVANT la connexion (qui efface le mot de passe)
+    let data;
+    try {
+      data = await fetchReleve(env, creds, null, null);
+    } catch (e) {
+      if (e instanceof AuthError && e.code === "badcreds") throw new HttpError(401, MSG.badcreds, { relogin: true });
+      throw new HttpError(502, MSG.upstream);
+    }
+    const seen = (await noteHashes(env, pub, data)).map((x) => x.h);
+    await env.AUTH_DB.prepare(
+      "INSERT INTO notify(pub, kv, wdek, creds, seen, created, last_ok) VALUES(?, ?, ?, ?, ?, ?, ?) " +
+        "ON CONFLICT(pub) DO UPDATE SET kv = excluded.kv, wdek = excluded.wdek, creds = excluded.creds, seen = excluded.seen, last_ok = excluded.last_ok",
+    ).bind(pub, stored.kv, stored.wdek, stored.creds, JSON.stringify(seen), now, now).run();
+    return { ok: true, enabled: true };
+  } catch (e) {
+    if (e instanceof NotifyError) throw new HttpError(500, MSG.server);
+    throw e;
+  } finally {
+    creds.pass = null;
+    creds.user = null;
+  }
+}
+
+/** Vérification par le cron du site : renvoie seulement le nombre de nouvelles notes et les codes des modules. */
+async function notifyCheck(req, env, now) {
+  const { pub } = sessionInfo(req);
+  const row = await env.AUTH_DB.prepare("SELECT * FROM notify WHERE pub = ?").bind(pub).first();
+  if (!row) return { gone: true };
+  let creds;
+  try {
+    creds = await unwrapCreds(env, row);
+  } catch {
+    return { error: true };
+  }
+  try {
+    let data;
+    try {
+      data = await fetchReleve(env, creds, null, null);
+    } catch (e) {
+      if (e instanceof AuthError && e.code === "badcreds") {
+        // Mot de passe changé : on efface tout de suite les identifiants stockés.
+        await env.AUTH_DB.prepare("DELETE FROM notify WHERE pub = ?").bind(pub).run();
+        return { gone: true, badcreds: true };
+      }
+      return { error: true };
+    }
+    const hashes = await noteHashes(env, pub, data);
+    let old = [];
+    try {
+      old = JSON.parse(row.seen);
+    } catch {
+      old = [];
+    }
+    const before = new Set(old);
+    const fresh = hashes.filter((x) => !before.has(x.h));
+    await env.AUTH_DB.prepare("UPDATE notify SET seen = ?, last_ok = ? WHERE pub = ?").bind(JSON.stringify(hashes.map((x) => x.h)), now, pub).run();
+    return { fresh: fresh.length, modules: [...new Set(fresh.map((x) => x.code))].slice(0, 5) };
+  } finally {
+    creds.pass = null;
+    creds.user = null;
+  }
+}
+
+async function notifyForget(req, env) {
+  const { pub } = sessionInfo(req);
+  const r = await env.AUTH_DB.prepare("DELETE FROM notify WHERE pub = ?").bind(pub).run();
+  return { ok: true, erased: r.meta.changes > 0 };
+}
+
+async function notifyStatus(req, env) {
+  const { pub } = sessionInfo(req);
+  const row = await env.AUTH_DB.prepare("SELECT created, last_ok FROM notify WHERE pub = ?").bind(pub).first();
+  return row ? { stored: true, since: row.created, lastCheck: row.last_ok } : { stored: false };
+}
+
+async function notifyMaintenance(env, now) {
+  await env.AUTH_DB.prepare("DELETE FROM notify WHERE last_ok < ?").bind(now - NOTIFY_STALE).run();
+  const rows = (await env.AUTH_DB.prepare("SELECT pub, kv, wdek FROM notify LIMIT 200").all()).results;
+  for (const row of rows) {
+    try {
+      const w = await rewrap(env, row);
+      if (w) await env.AUTH_DB.prepare("UPDATE notify SET kv = ?, wdek = ? WHERE pub = ? AND kv = ?").bind(w.kv, w.wdek, row.pub, row.kv).run();
+    } catch {
+      /* clé absente : on réessaiera au prochain passage */
+    }
+  }
+}
+
 async function route(req, env, now) {
   const url = new URL(req.url);
   const p = url.pathname;
   if (p === "/pubkey" && req.method === "GET") return publicKey(env);
   if (p === "/login" && req.method === "POST") return loginOrRefresh(req, env, now, "login");
   if (p === "/refresh" && req.method === "POST") return loginOrRefresh(req, env, now, "refresh");
+  if (p === "/notify/enable" && req.method === "POST") return notifyEnable(req, env, now);
+  if (p === "/notify/check" && req.method === "POST") return notifyCheck(req, env, now);
+  if (p === "/notify/forget" && req.method === "POST") return notifyForget(req, env);
+  if (p === "/notify/status" && req.method === "GET") return notifyStatus(req, env);
   if (p === "/alerts" && req.method === "GET") {
     const b = Math.floor(now / (10 * MIN));
-    const row = await env.AUTH_DB.prepare("SELECT fails FROM alerts WHERE bucket = ?").bind(b).first();
+    const row = await env.AUTH_DB.prepare("SELECT fails, notified FROM alerts WHERE bucket = ?").bind(b).first();
     const fails = row ? row.fails : 0;
-    return { fails, alert: fails > ALERT_FAILS };
+    // Une seule alerte par tranche de 10 min.
+    const fire = fails > ALERT_FAILS && row && !row.notified
+      ? (await env.AUTH_DB.prepare("UPDATE alerts SET notified = 1 WHERE bucket = ? AND notified = 0").bind(b).run()).meta.changes === 1
+      : false;
+    return { fails, alert: fire };
   }
   throw new HttpError(404, MSG.invalid);
 }
@@ -249,5 +375,6 @@ export default {
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(purge(env, Date.now()).catch(() => {}));
+    ctx.waitUntil(notifyMaintenance(env, Date.now()).catch(() => {}));
   },
 };

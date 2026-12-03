@@ -6,6 +6,8 @@ import {
   newShoe, nextParisMidnight, oddsFor, parisDay, parisHour, randInt, randomCode, randomToken,
   rouletteColor, rouletteMultiplier, settleHand, sha256, validRouletteBet,
 } from "./lib.js";
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { bump, bumpStmt, claimQuest, listQuests, purgeQuestsStmt } from "./quests.js";
 
 const H12 = 12 * 3600 * 1000;
 const DAILY = 10;
@@ -158,6 +160,7 @@ async function daily(env, user, now) {
     "UPDATE users SET balance = balance + ?, last_daily = ? WHERE id = ? AND (last_daily IS NULL OR last_daily <> ?)",
   ).bind(DAILY, today, user.id, today).run();
   const granted = r.meta.changes === 1;
+  if (granted) await bump(env, user.id, "daily", now);
   const u = await env.DB.prepare("SELECT balance FROM users WHERE id = ?").bind(user.id).first();
   return { granted, amount: granted ? DAILY : 0, balance: u.balance, nextDailyAt: nextParisMidnight(now) };
 }
@@ -312,6 +315,7 @@ async function createBet(req, env, user, now) {
       "INSERT INTO bets(group_id, creator_id, kind, question, eval_id, module_code, stat, target_id, tolerance, choices, closes_at, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
     ).bind(groupId, user.id, kind, question, evalId, moduleCode, stat, targetId, tolerance, choices, closesAt, now),
     env.DB.prepare("INSERT INTO create_log(user_id, ts) VALUES(?, ?)").bind(user.id, now),
+    bumpStmt(env, user.id, "create_bet", now),
   ]);
   const id = res[0].results[0].id;
   // Prévenir les membres du groupe.
@@ -353,6 +357,7 @@ async function wager(req, env, user, betId, now) {
     env.DB.prepare("INSERT INTO wagers(bet_id, user_id, prediction, stake, odds, created) VALUES(?,?,?,?,?,?)")
       .bind(bet.id, user.id, String(prediction), stake, odds, now),
     env.DB.prepare("UPDATE users SET balance = balance - ? WHERE id = ?").bind(stake, user.id),
+    bumpStmt(env, user.id, "wager", now),
   ], "Solde insuffisant, ou tu as déjà parié ici");
   const u = await env.DB.prepare("SELECT balance FROM users WHERE id = ?").bind(user.id).first();
   return { bet: await betView(env, bet, user.id), balance: u.balance };
@@ -406,7 +411,8 @@ async function report(req, env, user, betId, now) {
   if (bet.kind === "note" && bet.target_id !== user.id) throw new HttpError(403, "Seul le joueur concerné peut envoyer sa note");
   const b = await body(req);
   const value = parseNote(b.value);
-  await env.DB.prepare("INSERT OR IGNORE INTO reports(bet_id, user_id, value, created) VALUES(?,?,?,?)").bind(bet.id, user.id, String(value), now).run();
+  const ins = await env.DB.prepare("INSERT OR IGNORE INTO reports(bet_id, user_id, value, created) VALUES(?,?,?,?)").bind(bet.id, user.id, String(value), now).run();
+  if (ins.meta.changes) await bump(env, user.id, "report", now);
   const reports = (await env.DB.prepare("SELECT user_id, value, created FROM reports WHERE bet_id = ?").bind(bet.id).all()).results;
   const knownAt = Math.min(...reports.map((r) => r.created));
   if (bet.kind === "note") {
@@ -518,6 +524,7 @@ async function roulette(req, env, user, now) {
   await batch(env, [
     env.DB.prepare("UPDATE users SET balance = balance - ? WHERE id = ?").bind(total, user.id),
     env.DB.prepare("UPDATE users SET balance = balance + ? WHERE id = ?").bind(payout, user.id),
+    bumpStmt(env, user.id, "roulette", now),
   ], "Solde insuffisant");
   const u = await env.DB.prepare("SELECT balance FROM users WHERE id = ?").bind(user.id).first();
   return { number: n, color: rouletteColor(n), stake: total, payout, balance: u.balance };
@@ -590,6 +597,7 @@ async function soloStart(req, env, user, now) {
   const stmts = [
     env.DB.prepare("UPDATE users SET balance = balance - ? WHERE id = ?").bind(bet, user.id),
     env.DB.prepare("INSERT INTO bj_games(user_id, state, status, created) VALUES(?,?,?,?) RETURNING id").bind(user.id, JSON.stringify(s), status, now),
+    bumpStmt(env, user.id, "bj", now),
   ];
   if (status === "done" && s.payout > 0) stmts.push(env.DB.prepare("UPDATE users SET balance = balance + ? WHERE id = ?").bind(s.payout, user.id));
   const res = await batch(env, stmts, "Solde insuffisant");
@@ -785,7 +793,7 @@ async function tableAction(req, env, user, id, action, now) {
       if (!Number.isInteger(amount) || amount < 1 || amount > MAX_STAKE) throw new HttpError(400, `Mise entre 1 et ${MAX_STAKE}`);
       seat.bet = amount;
       seat.status = "ready";
-      await saveTable(env, t, s, now, [env.DB.prepare("UPDATE users SET balance = balance - ? WHERE id = ?").bind(amount, user.id)]);
+      await saveTable(env, t, s, now, [env.DB.prepare("UPDATE users SET balance = balance - ? WHERE id = ?").bind(amount, user.id), bumpStmt(env, user.id, "bj", now)]);
       break;
     }
     case "deal": {
@@ -996,7 +1004,10 @@ async function friendRequest(req, env, user, now) {
   const reverse = await env.DB.prepare("SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ? AND status = 'pending'").bind(to.id, user.id).first();
   if (reverse) return friendAccept(env, user, to.id, now);
   const r = await env.DB.prepare("INSERT OR IGNORE INTO friends(user_id, friend_id, status, created) VALUES(?, ?, 'pending', ?)").bind(user.id, to.id, now).run();
-  if (r.meta.changes) await ev(env, to.id, "friend_request", { from: user.pseudo }, now).run();
+  if (r.meta.changes) {
+    await ev(env, to.id, "friend_request", { from: user.pseudo }, now).run();
+    await bump(env, user.id, "friend", now);
+  }
   return { ok: true };
 }
 
@@ -1004,6 +1015,7 @@ async function friendAccept(env, user, fromId, now) {
   const r = await env.DB.prepare("UPDATE friends SET status = 'accepted' WHERE user_id = ? AND friend_id = ? AND status = 'pending'").bind(fromId, user.id).run();
   if (!r.meta.changes) throw new HttpError(404, "Aucune demande de ce joueur");
   await ev(env, fromId, "friend_accepted", { by: user.pseudo }, now).run();
+  await bump(env, user.id, "friend", now);
   return { ok: true };
 }
 
@@ -1078,6 +1090,7 @@ async function maintenance(env, now) {
     env.DB.prepare("DELETE FROM ratelimit WHERE minute < ?").bind(Math.floor(now / 60000) - 1440),
     env.DB.prepare("DELETE FROM events WHERE created < ?").bind(now - 30 * 86400000),
     env.DB.prepare("DELETE FROM bj_games WHERE status = 'done' AND created < ?").bind(now - 86400000),
+    purgeQuestsStmt(env, now),
   ]);
 }
 
@@ -1089,21 +1102,79 @@ async function scheduled(env, now) {
 }
 
 // =====================================================================
+// Suppression de compte : tout ce qui concerne le joueur est effacé
+// =====================================================================
+
+async function deleteAccount(env, userId, now) {
+  // Paris ouverts créés par ce joueur : les autres sont remboursés avant l'effacement.
+  const open = (await env.DB.prepare("SELECT id, question FROM bets WHERE creator_id = ? AND status = 'open'").bind(userId).all()).results;
+  for (const b of open) {
+    const ws = (await env.DB.prepare("SELECT user_id, stake FROM wagers WHERE bet_id = ? AND user_id <> ?").bind(b.id, userId).all()).results;
+    await env.DB.batch([
+      env.DB.prepare("UPDATE bets SET status = 'cancelled' WHERE id = ? AND status = 'open'").bind(b.id),
+      env.DB.prepare(GUARD),
+      ...ws.map((w) => env.DB.prepare("UPDATE users SET balance = balance + ? WHERE id = ?").bind(w.stake, w.user_id)),
+      ...ws.map((w) => ev(env, w.user_id, "bet_cancelled", { betId: b.id, question: b.question, stake: w.stake, by: "un joueur parti" }, now)),
+    ]).catch(() => {});
+  }
+  // Tables de blackjack de ce joueur : mises en cours remboursées, table fermée.
+  const tables = (await env.DB.prepare("SELECT * FROM bj_tables WHERE host_id = ? AND status = 'open'").bind(userId).all()).results;
+  for (const t of tables) {
+    const st = JSON.parse(t.state);
+    const refunds = st.seats.filter((x) => x.userId !== userId && x.bet > 0);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE bj_tables SET status = 'closed' WHERE id = ? AND version = ?").bind(t.id, t.version),
+      env.DB.prepare(GUARD),
+      ...refunds.map((x) => env.DB.prepare("UPDATE users SET balance = balance + ? WHERE id = ?").bind(x.bet, x.userId)),
+    ]).catch(() => {});
+  }
+  const u = await env.DB.prepare("SELECT pseudo FROM users WHERE id = ?").bind(userId).first();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM members WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM wagers WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM reports WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM events WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM owned_shop WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM trades WHERE from_id = ? OR to_id = ?").bind(userId, userId),
+    env.DB.prepare("DELETE FROM bj_games WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM friends WHERE user_id = ? OR friend_id = ?").bind(userId, userId),
+    env.DB.prepare("DELETE FROM create_log WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM quest_counters WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM quest_claims WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM leaderboard WHERE pseudo = ?").bind(u ? u.pseudo : ""),
+    env.DB.prepare("DELETE FROM push_subs WHERE pub_id IN (SELECT pub_id FROM web_sessions WHERE user_id = ?)").bind(userId),
+    env.DB.prepare("UPDATE web_sessions SET user_id = NULL WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId),
+  ]);
+  return { ok: true, deleted: true };
+}
+
+// =====================================================================
 // Routeur
 // =====================================================================
 
-async function route(req, env) {
+async function route(req, env, asUser = null) {
   const url = new URL(req.url);
   const p = url.pathname.replace(/\/+$/, "") || "/";
   const m = req.method;
   const now = clock(req, env);
   let g;
 
-  if (p === "/" && m === "GET") return { name: "ScoDoc Prime – paris", ok: true };
-  if (p === "/register" && m === "POST") return register(req, env, now);
-  if (p === "/test/cron" && m === "POST" && env.ALLOW_TEST_CLOCK === "1") return { ran: await scheduled(env, now) };
+  if (!asUser) {
+    if (p === "/" && m === "GET") return { name: "ScoDoc Prime – paris", ok: true };
+    if (p === "/register" && m === "POST") return register(req, env, now);
+    if (p === "/test/cron" && m === "POST" && env.ALLOW_TEST_CLOCK === "1") return { ran: await scheduled(env, now) };
+  }
 
-  const user = await auth(req, env, now);
+  const user = asUser || (await auth(req, env, now));
+
+  if (p === "/quests" && m === "GET") return listQuests(env, user, now);
+  if ((g = p.match(/^\/quests\/([a-z0-9]{2,20})\/claim$/)) && m === "POST") return claimQuest(env, user, g[1], now);
+  if (p === "/me/delete" && m === "POST") {
+    const b = await body(req);
+    if (b.confirm !== "SUPPRIMER") throw new HttpError(400, "Confirmation manquante");
+    return deleteAccount(env, user.id, now);
+  }
 
   if (p === "/me" && m === "GET") return me(env, user, now);
   if (p === "/me" && (m === "PATCH" || m === "POST")) return patchMe(req, env, user, now);
@@ -1154,6 +1225,67 @@ async function route(req, env) {
   if ((g = p.match(/^\/trades\/(\d+)\/(accept|decline|cancel)$/)) && m === "POST") return tradeAction(env, user, Number(g[1]), g[2], now);
 
   throw new HttpError(404, "Route inconnue");
+}
+
+/**
+ * Point d'entrée INTERNE, joignable uniquement par service binding depuis le Worker du site
+ * (`entrypoint = "Internal"`), jamais depuis Internet. Le site y passe l'identifiant du joueur
+ * de la session web ; le code de récupération n'est vu qu'au moment de la liaison.
+ */
+export class Internal extends WorkerEntrypoint {
+  /** Code de récupération → joueur. Renvoie null si inconnu. */
+  async link(code) {
+    if (typeof code !== "string" || !/^[a-f0-9]{64}$/i.test(code.trim())) return null;
+    const hash = await sha256(code.trim().toLowerCase());
+    const u = await this.env.DB.prepare("SELECT id, pseudo FROM users WHERE token_hash = ?").bind(hash).first();
+    return u ? { userId: u.id, pseudo: u.pseudo } : null;
+  }
+
+  async register(pseudo, allowBets, ip) {
+    const req = new Request("https://internal/register", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "web:" + String(ip || "").slice(0, 64) },
+      body: JSON.stringify({ pseudo, allowBets }),
+    });
+    try {
+      const r = await register(req, this.env, Date.now());
+      return { status: 200, data: { token: r.token, userId: r.me.id, me: r.me } };
+    } catch (e) {
+      if (e instanceof HttpError) return { status: e.status, data: { error: e.message } };
+      return { status: 500, data: { error: "Erreur serveur" } };
+    }
+  }
+
+  /** Appel d'une route du jeu au nom du joueur `userId`. */
+  async call(userId, method, path, query, bodyText) {
+    const now = Date.now();
+    try {
+      const user = await this.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(Number(userId)).first();
+      if (!user) return { status: 401, data: { error: "Compte inconnu", unlinked: true } };
+      await rateLimit(this.env, "w:" + user.id, now, 120, 60000);
+      if (!user.last_seen || now - user.last_seen > 5 * 60000) {
+        await this.env.DB.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now, user.id).run();
+      }
+      const url = "https://internal" + path + (query ? "?" + query : "");
+      const init = { method, headers: { "content-type": "application/json" } };
+      if (method !== "GET" && method !== "HEAD") init.body = bodyText || "{}";
+      return { status: 200, data: await route(new Request(url, init), this.env, user) };
+    } catch (e) {
+      if (e instanceof HttpError) return { status: e.status, data: { error: e.message, ...e.extra } };
+      return { status: 500, data: { error: "Erreur serveur" } };
+    }
+  }
+
+  /** Nouveaux événements des joueurs liés à des appareils abonnés aux notifications. */
+  async eventsFor(userId, since) {
+    const rows = (await this.env.DB.prepare("SELECT id, type, payload FROM events WHERE user_id = ? AND id > ? ORDER BY id LIMIT 20")
+      .bind(Number(userId), Number(since) || 0).all()).results;
+    return rows.map((r) => ({ id: r.id, type: r.type, payload: JSON.parse(r.payload) }));
+  }
+
+  async deleteAccount(userId) {
+    return deleteAccount(this.env, Number(userId), Date.now());
+  }
 }
 
 export default {

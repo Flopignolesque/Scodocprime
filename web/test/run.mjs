@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFake } from "./fake-upstream.mjs";
+import { createFakePush } from "./fake-push.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, "..");
@@ -20,6 +21,7 @@ const PORT = Number(process.env.PORT || 8790);
 const BASE = `http://localhost:${PORT}`;
 const P_SCODOC = 8801;
 const P_CAS = 8802;
+const P_PUSH = 8803;
 
 // Identifiants factices. Le canari est cherché partout à la fin.
 export const USER = "camille.test";
@@ -47,17 +49,25 @@ export const section = (t) => console.log("\n" + t);
 async function genSecrets() {
   const kp = await webcrypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const jwk = await webcrypto.subtle.exportKey("jwk", kp.privateKey);
+  const vp = await webcrypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const vjwk = await webcrypto.subtle.exportKey("jwk", vp.privateKey);
   return {
     auth: {
       AUTH_ECDH_PRIV: JSON.stringify({ kid: "t1", d: jwk.d, x: jwk.x, y: jwk.y }),
       AUTH_SEAL_KEY: b64u(randomBytes(32)),
       AUTH_HMAC_KEY: b64u(randomBytes(32)),
+      AUTH_MASTER_KEY_V1: b64u(randomBytes(32)),
+      AUTH_NOTES_KEY: b64u(randomBytes(32)),
       TEST_UPSTREAM: JSON.stringify({
         "scodocetudiant.iut-blagnac.fr": `http://127.0.0.1:${P_SCODOC}`,
         "authc.univ-toulouse.fr": `http://127.0.0.1:${P_CAS}`,
       }),
     },
-    web: { WEB_HMAC_KEY: b64u(randomBytes(32)) },
+    web: {
+      WEB_HMAC_KEY: b64u(randomBytes(32)),
+      WEB_VAPID_PRIV: JSON.stringify({ kid: "v1", d: vjwk.d, x: vjwk.x, y: vjwk.y }),
+      TEST_PUSH: `http://127.0.0.1:${P_PUSH}`,
+    },
   };
 }
 
@@ -72,6 +82,7 @@ function wrangler(args, cwd) {
 }
 
 export const responses = []; // toutes les réponses reçues (corps + en-têtes), pour la recherche du canari
+let ctx_codes = []; // codes de récupération vus pendant les tests (cherchés ensuite dans les bases)
 
 /** Client HTTP avec bocal à cookies, comme un navigateur sur le site. */
 export class Client {
@@ -159,6 +170,8 @@ async function main() {
 
   const fake = createFake({ user: USER, pass: CANARY });
   await fake.start(P_SCODOC, P_CAS);
+  const push = createFakePush();
+  await push.start(P_PUSH);
 
   let proc;
   const logs = [];
@@ -168,15 +181,17 @@ async function main() {
 
     proc = spawn(
       path.join(WEB, "node_modules/.bin/wrangler"),
-      ["dev", "-c", "wrangler.toml", "-c", "../auth/wrangler.toml", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", PERSIST, "--log-level", "log"],
+      ["dev", "-c", "wrangler.toml", "-c", "../auth/wrangler.toml", "-c", "../server/wrangler.toml", "--test-scheduled", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", PERSIST, "--log-level", "log"],
       { cwd: WEB, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] },
     );
     proc.stdout.on("data", (d) => logs.push(d.toString()));
     proc.stderr.on("data", (d) => logs.push(d.toString()));
     await waitReady(proc, logs);
 
-    const ctx = { fake, BASE, USER, CANARY, Client, ok, section, responses, secrets };
+    ctx_codes = [];
+    const ctx = { fake, push, BASE, USER, CANARY, Client, ok, section, responses, secrets, codes: ctx_codes };
     await (await import("./api.test.mjs")).default(ctx);
+    await (await import("./online.test.mjs")).default(ctx);
     if (!process.env.SKIP_E2E) await (await import("./e2e.test.mjs")).default(ctx);
     await ctx.rateLimitTests(); // en dernier : bloque l'IP et l'identifiant de test pendant 10 min
   } finally {
@@ -194,6 +209,7 @@ async function main() {
       });
     }
     await fake.stop();
+    await push.stop();
     fs.rmSync(path.join(AUTH, ".dev.vars"), { force: true });
     fs.rmSync(path.join(WEB, ".dev.vars"), { force: true });
   }
@@ -209,7 +225,12 @@ async function main() {
   ok(!allLogs.includes(USER), "aucun log ne contient l'identifiant");
   const hits = [];
   scanDir(PERSIST, [CANARY, USER], hits);
-  ok(hits.length === 0, "aucun fichier des bases D1 (SQLite + WAL) ne contient le mot de passe ni l'identifiant" + (hits.length ? " : " + hits.join(", ") : ""));
+  ok(hits.length === 0, "aucun fichier des bases D1 (SQLite + WAL) ne contient le mot de passe ni l'identifiant (option notifications comprise)" + (hits.length ? " : " + hits.join(", ") : ""));
+  const codeHits = [];
+  scanDir(PERSIST, ctx_codes, codeHits);
+  ok(ctx_codes.length > 0 && codeHits.length === 0, "aucun code de récupération stocké en clair (seulement son empreinte)" + (codeHits.length ? " : " + codeHits.join(", ") : ""));
+  const pushLeak = push.received.filter((r) => r.body.includes(Buffer.from(CANARY)) || r.body.includes(Buffer.from("17.25")) || r.body.includes(Buffer.from("17,25")));
+  ok(push.received.length > 0 && pushLeak.length === 0, "aucune notification ne contient le mot de passe ni une note (et elles sont chiffrées)");
   const upstreamLeak = fake.state.log.filter((l) => l.host !== "cas" && (l.body + l.path + JSON.stringify(l.headers)).includes(CANARY));
   ok(upstreamLeak.length === 0, "le mot de passe n'est envoyé qu'au CAS, jamais à ScoDoc");
   const casPosts = fake.state.log.filter((l) => l.host === "cas" && l.method === "POST" && l.body.includes(encodeURIComponent(CANARY)));

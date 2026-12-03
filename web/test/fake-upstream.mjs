@@ -17,6 +17,7 @@ export function createFake({ user, pass }) {
     sessions: new Set(),
     tickets: new Set(),
     xss: false,
+    extraNote: false, // une nouvelle note publiée (test des notifications « site fermé »)
   };
 
   const readBody = (req) =>
@@ -51,6 +52,7 @@ export function createFake({ user, pass }) {
             evaluations: [
               { id: 9001, description: state.xss ? XSS : "DS1", date: "2026-11-20", coef: "2", note: { value: "15.5", min: "4", max: "19", moy: "12.1" } },
               { id: 9002, description: "TP noté", date: "2026-11-28", coef: "1", note: { value: "~" } },
+              ...(state.extraNote ? [{ id: 9003, description: "Partiel", date: "2026-12-02", coef: "3", note: { value: "17.25" } }] : []),
             ],
           },
         },

@@ -73,12 +73,15 @@ jobs:
           (cd ../server && "$W" d1 migrations apply scodocprime --remote)
           (cd ../auth && "$W" d1 migrations apply scodocprime-auth --remote)
 
+          # Serveur des paris d'abord : le site se lie à son point d'entrée interne « Internal ».
+          (cd ../server && "$W" deploy)
+
           "$W" deploy -c ../auth/wrangler.toml
-          node ../auth/scripts/ensure-secrets.mjs ../auth/wrangler.toml AUTH_ECDH_PRIV:ecdh AUTH_SEAL_KEY:key32 AUTH_HMAC_KEY:key32
+          node ../auth/scripts/ensure-secrets.mjs ../auth/wrangler.toml AUTH_ECDH_PRIV:ecdh AUTH_SEAL_KEY:key32 AUTH_HMAC_KEY:key32 AUTH_MASTER_KEY_V1:key32 AUTH_NOTES_KEY:key32
 
           node scripts/build-assets.mjs
           "$W" deploy -c wrangler.toml | tee deploy.log
-          node ../auth/scripts/ensure-secrets.mjs wrangler.toml WEB_HMAC_KEY:key32
+          node ../auth/scripts/ensure-secrets.mjs wrangler.toml WEB_HMAC_KEY:key32 WEB_VAPID_PRIV:ecdh
           URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
           echo "Site : $URL"
           echo "### Site : $URL" >> "$GITHUB_STEP_SUMMARY"
