@@ -91,6 +91,10 @@ export const loadReleve = () => getSecret("releve");
 export const saveDist = (d) => putSecret("dist", d);
 export const loadDist = () => getSecret("dist");
 
+/** Préférences et collection (thème équipé, thèmes obtenus, compteurs du gacha). */
+export const savePref = (k, v) => putSecret("pref:" + k, v);
+export const loadPref = (k) => getSecret("pref:" + k);
+
 export const saveSeen = (map) => putSecret("seen", map);
 export const loadSeen = () => getSecret("seen");
 

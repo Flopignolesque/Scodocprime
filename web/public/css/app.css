@@ -458,3 +458,86 @@ h2.sub { font-size: 1rem; margin-top: 18px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------------------------------------------------------------------------
+   Étape 4 — thèmes : mode forcé, polices, décors (versions simples), gacha, collection
+   --------------------------------------------------------------------------- */
+
+html.mode-dark {
+  color-scheme: dark;
+  --g-high: #43D18C; --g-ok: #8BD267; --g-warn: #F3A64B; --g-low: #FF7A73; --g-none: #7C7998; --danger: #FF7A73;
+}
+html.mode-light {
+  color-scheme: light;
+  --g-high: #14935A; --g-ok: #3F9A3A; --g-warn: #C9741A; --g-low: #D2433F; --g-none: #8C89A3; --danger: #C0352F;
+}
+
+/* Polices : seulement celles du système (aucune police externe). */
+html.font-hand { --display: "Marker Felt", "Chalkboard SE", "Comic Sans MS", cursive; }
+html.font-mono { --display: ui-monospace, "SF Mono", Menlo, monospace; --text: ui-monospace, "SF Mono", Menlo, monospace; }
+html.font-serif { --display: "New York", ui-serif, Georgia, "Times New Roman", serif; }
+html.font-type { --display: "American Typewriter", "Courier New", monospace; }
+html.font-round { --display: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", system-ui, sans-serif; }
+html.font-wide { --display: "Futura", "Trebuchet MS", system-ui, sans-serif; }
+html.font-wide .avg-n { letter-spacing: 0.04em; }
+
+/* Décors : une couche fixe derrière le contenu, dessinée en CSS pur. */
+html[class*="deco-"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: 0.5;
+}
+html.deco-paper body::before { background: repeating-linear-gradient(transparent 0 27px, color-mix(in srgb, var(--accent) 25%, transparent) 27px 28px); }
+html.deco-matrix body::before { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, transparent) 0 2px, transparent 2px 22px); animation: deco-fall 6s linear infinite; background-size: 22px 100%; }
+html.deco-doily body::before { background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 14%, transparent) 2px, transparent 3px) 0 0 / 18px 18px; }
+html.deco-synth body::before { background: linear-gradient(transparent 60%, color-mix(in srgb, var(--accent) 30%, transparent)), repeating-linear-gradient(90deg, color-mix(in srgb, var(--accent-2) 30%, transparent) 0 1px, transparent 1px 40px); }
+html.deco-grain body::before { background: repeating-radial-gradient(circle at 30% 40%, rgba(255,255,255,0.05) 0 1px, transparent 1px 3px); opacity: 1; }
+html.deco-clouds body::before { background: radial-gradient(ellipse 40% 12% at 20% 15%, color-mix(in srgb, var(--accent) 18%, transparent), transparent), radial-gradient(ellipse 35% 10% at 75% 35%, color-mix(in srgb, var(--accent-2) 16%, transparent), transparent); animation: deco-drift 40s ease-in-out infinite alternate; }
+html.deco-kawaii body::before { background: radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 3px, transparent 4px) 0 0 / 34px 34px, radial-gradient(circle, color-mix(in srgb, var(--accent-2) 22%, transparent) 2px, transparent 3px) 17px 17px / 34px 34px; }
+html.deco-casino body::before { background: repeating-conic-gradient(from 45deg, color-mix(in srgb, var(--accent) 10%, transparent) 0 25%, transparent 0 50%) 0 0 / 40px 40px; }
+html.deco-glitch body::before { background: repeating-linear-gradient(transparent 0 3px, color-mix(in srgb, var(--accent) 12%, transparent) 3px 4px); animation: deco-glitch 2.5s steps(2) infinite; }
+html.deco-rainbow body::before { background: linear-gradient(135deg, #ff4d4d33, #ffb34733, #fff04733, #4dff8833, #4dc3ff33, #b84dff33); background-size: 400% 400%; animation: deco-drift 12s linear infinite alternate; opacity: 1; }
+html.deco-void body::before { background: radial-gradient(circle at 50% 40%, transparent 20%, #000 75%); opacity: 0.8; }
+html.deco-divine body::before { background: radial-gradient(circle at 50% -10%, color-mix(in srgb, var(--accent) 40%, transparent), transparent 60%); }
+html.deco-pixelgrid body::before { background: linear-gradient(color-mix(in srgb, var(--accent) 14%, transparent) 1px, transparent 1px) 0 0 / 12px 12px, linear-gradient(90deg, color-mix(in srgb, var(--accent) 14%, transparent) 1px, transparent 1px) 0 0 / 12px 12px; }
+html.deco-aurora body::before, html.deco-vapor body::before, html.deco-holo body::before {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 35%, transparent), transparent 40%, color-mix(in srgb, var(--accent-2) 35%, transparent));
+  background-size: 200% 200%; animation: deco-drift 14s ease-in-out infinite alternate;
+}
+html.deco-cosmos body::before { background: radial-gradient(1px 1px at 10% 20%, #fff, transparent), radial-gradient(1px 1px at 30% 70%, #fff, transparent), radial-gradient(2px 2px at 70% 30%, #fff, transparent), radial-gradient(1px 1px at 85% 80%, #fff, transparent), radial-gradient(1px 1px at 55% 55%, #fff, transparent); background-size: 220px 220px; opacity: 0.8; }
+html.deco-aquarium body::before { background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, transparent) 2px, transparent 3px) 0 0 / 60px 90px; animation: deco-rise 9s linear infinite; }
+html.deco-marble body::before { background: linear-gradient(115deg, transparent 45%, color-mix(in srgb, var(--accent) 25%, transparent) 50%, transparent 55%); }
+html.deco-hearts body::before { background: radial-gradient(circle, color-mix(in srgb, var(--accent) 28%, transparent) 4px, transparent 5px) 0 0 / 46px 46px; animation: deco-rise 12s linear infinite; }
+html.deco-steam body::before { background: radial-gradient(ellipse 30% 20% at 50% 100%, color-mix(in srgb, var(--accent) 22%, transparent), transparent); animation: deco-drift 8s ease-in-out infinite alternate; }
+html.deco-footprints body::before { background: radial-gradient(ellipse 5px 8px, color-mix(in srgb, var(--accent) 22%, transparent) 90%, transparent) 0 0 / 50px 70px; }
+
+@keyframes deco-fall { to { background-position: 0 600px; } }
+@keyframes deco-rise { to { background-position: 0 -540px; } }
+@keyframes deco-drift { from { background-position: 0% 0%; } to { background-position: 100% 100%; } }
+@keyframes deco-glitch { 50% { transform: translateX(2px); } }
+@media (prefers-reduced-motion: reduce) { html[class*="deco-"] body::before { animation: none; } }
+
+/* Gacha */
+.avg.tapped { animation: avg-pop 0.18s ease-out; }
+@keyframes avg-pop { 50% { transform: scale(0.96); } }
+.fire { display: block; margin-top: 6px; font-weight: 800; font-size: 0.95rem; color: var(--hero-ink); }
+.fire:empty { display: none; }
+.win-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,0.55); }
+.win-card { width: min(360px, 100%); padding: 22px; border-radius: var(--radius-l); background: var(--surface); color: var(--ink); text-align: center; border: 3px solid var(--r); box-shadow: 0 0 40px color-mix(in srgb, var(--r) 60%, transparent); animation: win-in 0.35s cubic-bezier(.2,1.4,.4,1); }
+.win-card h2 { margin: 4px 0 6px; overflow-wrap: anywhere; }
+.win-rarity { margin: 0; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--r); }
+.win-emoji { font-size: 3.4rem; margin: 8px 0 0; }
+@keyframes win-in { from { transform: scale(0.6); opacity: 0; } }
+.actions-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+
+/* Collection */
+.gacha-card .big { font-family: var(--display); font-size: 2.6rem; font-weight: 800; margin: 0; }
+.swatch { flex: none; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 1.3rem; background: linear-gradient(135deg, var(--a), var(--b) 60%, var(--c)); }
+.swatch.unknown { background: var(--line); color: var(--ink-2); font-weight: 800; }
+.theme-row { display: flex; align-items: center; gap: 12px; }
+.theme-row .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.theme-row.locked .swatch:not(.unknown) { filter: grayscale(0.8); opacity: 0.6; }
+.rar { color: var(--r); font-weight: 700; }
+.tag.ok { font-size: 0.8rem; font-weight: 700; color: var(--accent); }
+.nsfw-toggle { margin: 24px 0 8px; opacity: 0.8; }
+.tab { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 400px) { .tab { font-size: 0.72rem; padding-left: 2px; padding-right: 2px; } }
+.gacha-card .abs-stats dd { font-size: 1.15rem; white-space: nowrap; }

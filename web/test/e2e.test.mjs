@@ -161,12 +161,33 @@ export default async function ({ ok, section, BASE, fake, CANARY }) {
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "online.png"), fullPage: true });
     await page.click("[data-tab=notes]");
 
+    // Étape 4 : thèmes + gacha.
+    for (let i = 0; i < 25; i++) {
+      await page.click(".avg");
+      if (await page.locator(".win-overlay").count()) await page.click(".win-overlay >> text=Plus tard");
+    }
+    await page.click("[data-tab=collection]");
+    await page.waitForSelector(".gacha-card");
+    ok(/25/.test(await page.textContent(".abs-stats")), "gacha : chaque appui sur la moyenne compte comme un tirage");
+    ok((await page.locator(".row-title:text-is('???')").count()) === 3, "thèmes Secrets cachés (???) tant qu'ils ne sont pas obtenus");
+    ok((await page.locator(".row-title:text-is('Hentai')").count()) === 0, "thèmes 18+ masqués par défaut");
+    const sim = await page.evaluate(() => import("/js/themes.js").then((m) => m.simulate(600)));
+    ok(sim.got >= 1, "garantie : au moins un thème en 600 tirages");
+    await page.locator(".theme-row:has-text('Violet') button").click();
+    const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toUpperCase());
+    ok(["#6B4EBF", "#D0BCFF"].includes(await accent()), "équiper un thème change les couleurs");
+    ok(!!(await page.waitForSelector(".theme-row:has-text('Violet') .tag.ok", { timeout: 5000 }).catch(() => null)), "thème marqué « équipé »");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "themes.png"), fullPage: true });
+    ok((await page.locator(".theme-row:has-text('Bureau 98') button").count()) === 1, "thèmes de la boutique proposés en Scoins");
+    await page.click("[data-tab=notes]");
+
     // Rechargement : reconnexion automatique avec le blob scellé, sans retaper le mot de passe.
     const nPosts = fake.state.log.filter((l) => l.method === "POST").length;
     await page.reload();
     await page.waitForSelector(".status:not(.is-off) .btn", { timeout: 20000 });
     await page.waitForFunction(() => /À jour/.test(document.querySelector(".status")?.textContent || ""), null, { timeout: 20000 });
     ok(fake.state.log.filter((l) => l.method === "POST").length > nPosts, "au rechargement : notes actualisées sans retaper le mot de passe");
+    ok(["#6B4EBF", "#D0BCFF"].includes(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toUpperCase())), "thème équipé gardé après rechargement");
 
     await page.click("[data-tab=settings]");
     await page.click("text=Se déconnecter et tout effacer");
