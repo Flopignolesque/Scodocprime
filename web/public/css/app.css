@@ -541,3 +541,7 @@ html.deco-footprints body::before { background: radial-gradient(ellipse 5px 8px,
 .tab { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 400px) { .tab { font-size: 0.72rem; padding-left: 2px; padding-right: 2px; } }
 .gacha-card .abs-stats dd { font-size: 1.15rem; white-space: nowrap; }
+
+/* Le titre prend la place restante ; la note reste toujours sur une ligne (ex. « 15,5 » jamais coupé). */
+.row > .row-main { flex: 1 1 auto; }
+.row > .big, .row > .pill, .row > .tag, .row > .btn { flex: none; white-space: nowrap; }
