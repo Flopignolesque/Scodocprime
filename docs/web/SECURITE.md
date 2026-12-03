@@ -61,4 +61,4 @@ d'IndexedDB ; rejeu, horodatage, AAD, CSRF (sans jeton, mauvais jeton, Origin é
 - Option « site fermé » activée : la clé maîtresse et les identifiants chiffrés sont dans le même compte Cloudflare.
   Quelqu'un qui contrôle ce compte peut déployer un code qui les déchiffre. C'est pour ça qu'elle est désactivée par défaut.
 - Les services de push (Apple…) voient quand un appareil reçoit une notification, pas son contenu (chiffré pour l'appareil).
-- `.github/workflows/build.yml` (appli Android) utilise encore des actions tierces par étiquette (`@v4`) : à figer par SHA.
+- `.github/workflows/build.yml` (appli Android) : actions tierces figées par SHA de commit (comme exigé).
