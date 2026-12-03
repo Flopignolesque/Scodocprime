@@ -13,14 +13,27 @@
 ## Ce qui est stocké côté serveur
 - `web_sessions` : empreinte SHA-256 du cookie, id public, jeton CSRF. Aucune donnée de la fac.
 - Base auth : nonces (4 min), compteurs de tentatives indexés par HMAC de l'IP / de l'identifiant, nombre d'échecs par tranche de 10 min.
+- `push_subs` (base paris) : adresse du service de push de l'appareil (Apple/Google/Mozilla/Microsoft uniquement) + ses clés publiques. Aucune note.
+- Mode en ligne : seulement l'empreinte du code de récupération (comme pour l'appli Android). Le code n'est jamais stocké, ni chez nous ni dans le navigateur.
+
+## Option « notifications site fermé » (désactivée par défaut)
+- Activée : table `notify` de la base auth = identifiants chiffrés en enveloppe. Une clé aléatoire par appareil (DEK, AES-256-GCM) chiffre
+  `{identifiant, mot de passe}` (AAD = id public de l'appareil) ; la DEK est chiffrée par la clé maîtresse `AUTH_MASTER_KEY_V<n>` (secret Worker).
+- Notes déjà vues : seulement des HMAC (`AUTH_NOTES_KEY`), jamais une note. La notification dit « Nouvelle note en R3.01 », sans la valeur.
+- Effacement : bouton « Effacer mes identifiants du serveur », déconnexion, suppression du compte (tous les appareils reliés),
+  mot de passe changé (détecté au prochain essai), ou 14 jours sans vérification réussie.
+- Rotation de la clé maîtresse : poser `AUTH_MASTER_KEY_V2` puis `AUTH_MASTER_KEY_VERSION=2` (secrets du Worker auth) ; le cron horaire
+  rechiffre les DEK ; quand `SELECT COUNT(*) FROM notify WHERE kv = 1` vaut 0, supprimer `AUTH_MASTER_KEY_V1`.
 
 ## Limites de tentatives
 - Par IP : 30 essais / 10 min, bloquée après 5 échecs / 10 min. Par identifiant : 10 essais et 5 échecs / 10 min. Par session : 30 / h.
-- Plus de 20 échecs (tous comptes) en 10 min : compteur d'alerte (`/alerts` interne). L'envoi d'une notification arrive avec le web push (étape 3).
+- Plus de 20 échecs (tous comptes) en 10 min : notification « ⚠️ Alerte sécurité » (une par tranche de 10 min) aux appareils listés
+  dans le secret `ADMIN_PUBS` du Worker web (ids d'appareil séparés par des virgules, visibles dans Réglages → Avancé).
+  Tant que `ADMIN_PUBS` n'est pas posé, le compteur existe mais personne n'est prévenu.
 
 ## Secrets (jamais dans le dépôt ni dans le chat)
 Générés par la CI au premier déploiement (`auth/scripts/ensure-secrets.mjs`), directement chez Cloudflare, jamais affichés :
-`AUTH_ECDH_PRIV`, `AUTH_SEAL_KEY`, `AUTH_HMAC_KEY` (Worker auth), `WEB_HMAC_KEY` (Worker web).
+`AUTH_ECDH_PRIV`, `AUTH_SEAL_KEY`, `AUTH_HMAC_KEY`, `AUTH_MASTER_KEY_V1`, `AUTH_NOTES_KEY` (Worker auth), `WEB_HMAC_KEY`, `WEB_VAPID_PRIV` (Worker web).
 Rotation : supprimer le secret (`wrangler secret delete NOM -c auth/wrangler.toml`) puis relancer le workflow.
 Changer `AUTH_SEAL_KEY` déconnecte tout le monde (les blobs scellés deviennent illisibles) ; changer `AUTH_ECDH_PRIV` est transparent.
 
@@ -45,4 +58,7 @@ d'IndexedDB ; rejeu, horodatage, AAD, CSRF (sans jeton, mauvais jeton, Origin é
   et le blob ne sert qu'avec le cookie HttpOnly de la même session. D'où la CSP stricte et l'affichage 100 % textContent.
 - Toutes les connexions au CAS partent des IP Cloudflare : l'université pourrait les limiter ou les bloquer.
 - `wrangler tail` (si quelqu'un avec accès au compte le lance) montre les URL et en-têtes des requêtes, jamais les corps : aucun secret n'y passe.
+- Option « site fermé » activée : la clé maîtresse et les identifiants chiffrés sont dans le même compte Cloudflare.
+  Quelqu'un qui contrôle ce compte peut déployer un code qui les déchiffre. C'est pour ça qu'elle est désactivée par défaut.
+- Les services de push (Apple…) voient quand un appareil reçoit une notification, pas son contenu (chiffré pour l'appareil).
 - `.github/workflows/build.yml` (appli Android) utilise encore des actions tierces par étiquette (`@v4`) : à figer par SHA.

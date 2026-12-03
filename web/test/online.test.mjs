@@ -163,12 +163,17 @@ export default async function (ctx) {
 
   // -------------------------------------------------------------------------
   section("Suppression de compte");
+  // Un autre appareil relié au même compte, avec l'option « site fermé » active.
+  ok((await W(n, "/api/online/link", { code: codeA })).status === 200, "2e appareil relié au compte (pour la suppression)");
+  r = await W(n, "/api/push/notes/enable", await sealForServer(pk, "notify", n.pub, { sealed }));
+  ok(r.status === 200, "option réactivée sur ce 2e appareil");
   r = await W(a, "/api/online/delete", {});
   ok(r.status === 400, "sans confirmation : refusée");
   r = await W(a, "/api/online/delete", { confirm: "SUPPRIMER" });
   ok(r.status === 200 && r.json.deleted, "compte supprimé");
   ok((await G(a, "/api/online/me")).status === 401 && (await G(a2, "/api/online/me")).status === 401, "plus aucun appareil relié");
   ok((await G(a, "/api/push/status")).json.subscribed === false, "abonnement push de l'appareil effacé");
+  ok((await W(n, "/api/push/notes/disable", {})).json.erased === false, "identifiants « site fermé » des autres appareils du compte effacés aussi");
   const relink = await newClient();
   ok((await W(relink, "/api/online/link", { code: codeA })).status === 401, "l'ancien code ne marche plus");
   r = await G(b, "/api/online/friends");

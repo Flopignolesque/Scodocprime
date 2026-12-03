@@ -478,9 +478,12 @@ async function api(req, env, now) {
     const s = await requireWrite(env, req, now);
     const b = await parseJson(req);
     if (b.confirm !== "SUPPRIMER") throw new HttpError(400, "Confirmation manquante");
+    // Tous les appareils reliés à ce compte : abonnements push et identifiants stockés pour les notifications.
+    const pubs = s.user_id != null
+      ? (await env.DB.prepare("SELECT pub_id FROM web_sessions WHERE user_id = ?").bind(s.user_id).all()).results.map((r) => r.pub_id)
+      : [];
     if (s.user_id != null) await env.PARIS.deleteAccount(s.user_id);
-    // Tout ce qui concerne cet appareil aussi : abonnement push, identifiants stockés pour les notifications.
-    await forgetDevice(env, s);
+    for (const pub_id of new Set([s.pub_id, ...pubs])) await forgetDevice(env, { pub_id });
     return json({ ok: true, deleted: true });
   }
   if (p.startsWith("/api/online/")) return online(req, env, now, url, p.slice("/api/online".length));
