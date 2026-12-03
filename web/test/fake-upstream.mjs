@@ -92,6 +92,11 @@ export function createFake({ user, pass }) {
       const q = url.searchParams.get("q");
       if (q === "semestresEtudiant") return res.end(JSON.stringify([{ formsemestre_id: 1201, titre_num: "BUT Info S3", annee_scolaire: "2026" }, { formsemestre_id: 1100, titre_num: "BUT Info S2" }]));
       if (q === "relevéEtudiant") return res.end(JSON.stringify(releve()));
+      if (q === "listeNotes") {
+        const ev = url.searchParams.get("eval");
+        if (ev === "9100") return res.end(JSON.stringify(["too low"]));
+        return res.end(JSON.stringify(["15.5", "12", "12.5", "8", "19", "4", "11,25", "ABS"]));
+      }
       return res.end(JSON.stringify({ erreur: "inconnu" }));
     }
     res.writeHead(404);

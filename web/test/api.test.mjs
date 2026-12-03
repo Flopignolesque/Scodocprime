@@ -74,6 +74,13 @@ export default async function (ctx) {
   r = await c.write("/api/notes/refresh", await env(c, "refresh", { sealed: sealedA, sem: "1100" }), as(c));
   ok(r.status === 200 && r.json.releve.semestre.id === "1100", "choix du semestre");
 
+  r = await c.write("/api/notes/refresh", await env(c, "refresh", { sealed: sealedA, dist: ["9001", "9100", "424242", "../x", 5] }), as(c));
+  const dist = r.json && r.json.releve && r.json.releve.dist;
+  ok(r.status === 200 && dist && dist["9001"] && dist["9001"].n === 7 && dist["9001"].bins.length === 21 && dist["9001"].bins[15] === 1, "répartition de la promo renvoyée (21 colonnes)");
+  ok(dist && dist["9100"] && dist["9100"].few === true, "répartition « too low » : signalée comme trop peu d'étudiants");
+  ok(dist && !("424242" in dist) && !("../x" in dist) && Object.keys(dist).length === 2, "évaluation absente du relevé ou id invalide : ignorés");
+  ok(!fake.state.log.some((l) => /eval=(424242|\.\.)/.test(l.path)), "aucune requête ScoDoc pour une évaluation hors relevé");
+
   const tampered = sealedA.slice(0, -4) + (sealedA.slice(-4) === "AAAA" ? "BBBB" : "AAAA");
   r = await c.write("/api/notes/refresh", await env(c, "refresh", { sealed: tampered }), as(c));
   ok(r.status === 401 && r.json.relogin === true, "blob scellé modifié : refusé");

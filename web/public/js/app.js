@@ -1,41 +1,14 @@
-// ScoDoc Prime — site installable. Écrans : connexion, notes, réglages.
+// ScoDoc Prime — site installable. Connexion, notes (module, UE + simulateur, absences), réglages.
 import { ApiError, logout, sealedPost, session } from "./api.js";
-import { el, mount, safeColor } from "./dom.js";
+import { el, mount } from "./dom.js";
+import { absencesScreen, moduleScreen, notesScreen, ueScreen } from "./notes.js";
+import { actions, isReal, registry, setRender, state } from "./state.js";
 import * as vault from "./vault.js";
 
 const root = document.getElementById("app");
-const state = { releve: null, fetchedAt: null, fresh: new Set(), tab: "notes", busy: false, error: null, offline: false };
-
-// ---------------------------------------------------------------------------
-// Mise en forme
-// ---------------------------------------------------------------------------
-
-const num = (s) => {
-  if (s == null) return null;
-  const n = parseFloat(String(s).replace(",", "."));
-  return Number.isFinite(n) ? n : null;
-};
-const isReal = (x) => x != null && !["", "~", "-", "NA", "ATT"].includes(String(x).trim().toUpperCase());
-function fmt(x) {
-  const n = num(x);
-  if (n == null) return x == null ? "–" : String(x);
-  return n.toFixed(2).replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");
-}
-function fmtDate(d) {
-  const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return m ? `${m[3]}/${m[2]}` : "";
-}
-function grade(n) {
-  if (n == null) return "none";
-  if (n >= 14) return "high";
-  if (n >= 10) return "ok";
-  if (n >= 8) return "warn";
-  return "low";
-}
-function timeAgo(ms) {
-  const d = new Date(ms);
-  return d.toLocaleString("fr-FR", { weekday: "long", hour: "2-digit", minute: "2-digit" });
-}
+const MAX_DIST = 30;
+const extraTabs = registry.tabs;
+const extraSettings = registry.settings;
 
 // ---------------------------------------------------------------------------
 // Données
@@ -47,34 +20,55 @@ function noteMap(r) {
   return m;
 }
 
+/** Évaluations notées dont on n'a pas (ou plus) la répartition. Les plus récentes d'abord. */
+function wantedDist(r, fresh) {
+  const out = [];
+  for (const m of r.modules || []) for (const e of m.evals) {
+    if (!e.id || !e.note || !isReal(e.note.value) || e.repartition) continue;
+    if (!(e.id in state.dist) || fresh.has(e.key)) out.push(e);
+  }
+  out.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  return out.slice(0, MAX_DIST).map((e) => String(e.id));
+}
+
 async function accept(releve) {
   const prev = (await vault.loadSeen()) || null;
   const now = noteMap(releve);
   const fresh = new Set();
   if (prev) for (const [k, v] of Object.entries(now)) if (prev[k] !== v) fresh.add(k);
+  if (releve.dist) {
+    for (const [id, d] of Object.entries(releve.dist)) if (d) state.dist[id] = d;
+    delete releve.dist;
+    await vault.saveDist(state.dist).catch(() => {});
+  }
   state.releve = releve;
   state.fetchedAt = Date.now();
   state.fresh = fresh;
   state.offline = false;
   await vault.saveReleve(releve);
   await vault.saveSeen(now);
+  if (actions.onReleve) actions.onReleve(releve);
 }
 
-async function refresh(sem) {
+async function refresh(sem, opts = {}) {
   const s = await session();
   const sealed = await vault.loadSealed(s.pub);
+  state.hasSealed = !!sealed;
   if (!sealed) return false;
   state.busy = true;
+  state.distLoading = true;
   render();
   try {
-    const res = await sealedPost("/api/notes/refresh", "refresh", { sealed, sem: sem || undefined });
+    const dist = state.releve && (!sem || (state.releve.semestre && sem === state.releve.semestre.id)) ? wantedDist(state.releve, state.fresh) : [];
+    const res = await sealedPost("/api/notes/refresh", "refresh", { sealed, sem: sem || undefined, dist: opts.dist || dist });
     await accept(res.releve);
     state.error = null;
   } catch (e) {
     if (e instanceof ApiError && e.data && e.data.relogin) {
       await vault.forgetSealed();
-      state.error = e.message;
+      state.hasSealed = false;
       state.busy = false;
+      state.distLoading = false;
       showLogin(e.message);
       return true;
     }
@@ -82,9 +76,25 @@ async function refresh(sem) {
     state.offline = true;
   } finally {
     state.busy = false;
+    state.distLoading = false;
   }
   render();
   return true;
+}
+
+async function refreshOrLogin(sem) {
+  const cur = state.releve && state.releve.semestre ? state.releve.semestre.id : undefined;
+  if (!(await refresh(sem || cur))) showLogin("Reconnecte-toi pour actualiser tes notes.");
+}
+
+/** Charge les répartitions manquantes (une fois par ouverture de l'appli au plus). */
+let distTried = false;
+async function loadDist() {
+  if (distTried || state.busy || !state.hasSealed || !state.releve) return;
+  const ids = wantedDist(state.releve, new Set());
+  if (!ids.length) return;
+  distTried = true;
+  await refresh(state.releve.semestre && state.releve.semestre.id, { dist: ids });
 }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +102,7 @@ async function refresh(sem) {
 // ---------------------------------------------------------------------------
 
 function showLogin(message) {
+  state.releve = state.releve || null;
   const err = el("p", { class: "form-error", role: "alert", "aria-live": "polite", text: message || "" });
   const user = el("input", {
     id: "user", name: "username", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false",
@@ -103,6 +114,7 @@ function showLogin(message) {
   });
   const remember = el("input", { id: "remember", type: "checkbox", checked: true });
   const btn = el("button", { class: "btn primary", type: "submit", text: "Se connecter" });
+  let sending = false;
 
   const form = el(
     "form",
@@ -111,8 +123,8 @@ function showLogin(message) {
       on: {
         submit: async (ev) => {
           ev.preventDefault();
-          if (state.busy) return;
-          state.busy = true;
+          if (sending) return;
+          sending = true;
           btn.disabled = true;
           btn.textContent = "Connexion…";
           err.textContent = "";
@@ -123,18 +135,24 @@ function showLogin(message) {
             if (res.sealed) {
               const s = await session();
               await vault.saveSealed(s.pub, res.sealed);
-            } else await vault.forgetSealed();
+              state.hasSealed = true;
+            } else {
+              await vault.forgetSealed();
+              state.hasSealed = false;
+            }
             await accept(res.releve);
-            state.busy = false;
             state.error = null;
             state.tab = "notes";
+            state.stack = [];
+            distTried = false;
             render();
+            loadDist();
           } catch (e) {
             err.textContent = e.message || "Connexion impossible";
             pass.focus();
           } finally {
             payload.pass = null;
-            state.busy = false;
+            sending = false;
             btn.disabled = false;
             btn.textContent = "Se connecter";
           }
@@ -179,197 +197,39 @@ function showLogin(message) {
 }
 
 // ---------------------------------------------------------------------------
-// Écran des notes
-// ---------------------------------------------------------------------------
-
-function pill(note) {
-  const v = note && note.value;
-  const real = isReal(v);
-  return el("span", { class: "pill g-" + (real ? grade(num(v)) : "none"), text: real ? fmt(v) : "—" });
-}
-
-function hero(r) {
-  const moy = r.moyenne && r.moyenne.value;
-  const band = el(
-    "div",
-    { class: "band", role: "img", "aria-label": "Moyennes par compétence" },
-    (r.ues || []).map((u) => {
-      const n = num(u.moyenne && u.moyenne.value);
-      return el(
-        "span",
-        { class: "band-bar", vars: { "--h": n == null ? 0.06 : Math.max(0.06, Math.min(1, n / 20)), "--c": safeColor(u.color, "var(--accent)") } },
-        el("span", { class: "band-code", text: u.code }),
-      );
-    }),
-  );
-  const stats = [
-    r.rang ? ["Rang", r.rang] : null,
-    r.moyenne && r.moyenne.moy != null ? ["Moyenne promo", fmt(r.moyenne.moy)] : null,
-    r.ects ? ["ECTS", r.ects] : null,
-  ].filter(Boolean);
-  return el(
-    "section",
-    { class: "hero" },
-    el("p", { class: "who" }, r.nom ? el("strong", { text: r.nom }) : null, r.titreSemestre ? el("span", { text: r.titreSemestre }) : null),
-    el("p", { class: "avg", "aria-label": "Moyenne générale " + fmt(moy) + " sur 20" }, el("span", { class: "avg-n", text: fmt(moy) }), el("span", { class: "avg-d", text: "/20" })),
-    band,
-    stats.length ? el("dl", { class: "stats" }, stats.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))) : null,
-  );
-}
-
-function latest(r) {
-  const out = [];
-  for (const m of r.modules || []) for (const e of m.evals) if (e.note && isReal(e.note.value)) out.push({ m, e });
-  out.sort((a, b) => String(b.e.date || "").localeCompare(String(a.e.date || "")));
-  const fresh = out.filter((x) => state.fresh.has(x.e.key));
-  const list = (fresh.length ? fresh : out).slice(0, fresh.length ? 20 : 5);
-  if (!list.length) return null;
-  return el(
-    "section",
-    { class: "block" },
-    el("h2", { text: fresh.length ? (fresh.length > 1 ? `${fresh.length} nouvelles notes` : "Nouvelle note") : "Dernières notes" }),
-    el(
-      "ul",
-      { class: "rows" },
-      list.map(({ m, e }) =>
-        el(
-          "li",
-          { class: "row" + (state.fresh.has(e.key) ? " is-new" : "") },
-          el("div", { class: "row-main" }, el("span", { class: "code", text: m.code }), el("span", { class: "row-title", text: e.desc }), el("span", { class: "meta", text: m.titre })),
-          pill(e.note),
-        ),
-      ),
-    ),
-  );
-}
-
-function ues(r) {
-  if (!r.ues || !r.ues.length) return null;
-  return el(
-    "section",
-    { class: "block" },
-    el("h2", { text: "Compétences" }),
-    el(
-      "ul",
-      { class: "rows" },
-      r.ues.map((u) => {
-        const n = num(u.moyenne && u.moyenne.value);
-        return el(
-          "li",
-          { class: "row ue", vars: { "--c": safeColor(u.color, "var(--accent)") } },
-          el(
-            "div",
-            { class: "row-main" },
-            el("span", { class: "code", text: u.code }),
-            el("span", { class: "row-title", text: u.titre }),
-            el("span", { class: "meta", text: [u.rang ? "Rang " + u.rang : null, u.ects ? u.ects + " ECTS" : null].filter(Boolean).join(", ") }),
-          ),
-          el("span", { class: "big g-" + grade(n), text: fmt(u.moyenne && u.moyenne.value) }),
-        );
-      }),
-    ),
-  );
-}
-
-function modules(r) {
-  const list = (r.modules || []).slice().sort((a, b) => Number(a.sae) - Number(b.sae));
-  if (!list.length) return null;
-  return el(
-    "section",
-    { class: "block" },
-    el("h2", { text: "Ressources et SAÉ" }),
-    list.map((m) => {
-      const graded = m.evals.filter((e) => e.note && isReal(e.note.value)).length;
-      const hasNew = m.evals.some((e) => state.fresh.has(e.key));
-      return el(
-        "details",
-        { class: "module", open: hasNew },
-        el(
-          "summary",
-          {},
-          el("span", { class: "code", text: m.code + (m.sae ? " · SAÉ" : "") }),
-          el("span", { class: "row-title", text: m.titre }),
-          el("span", { class: "meta", text: `${graded} note${graded > 1 ? "s" : ""} sur ${m.evals.length}` }),
-        ),
-        m.evals.length
-          ? el(
-              "ul",
-              { class: "rows evals" },
-              m.evals.map((e) =>
-                el(
-                  "li",
-                  { class: "row" + (state.fresh.has(e.key) ? " is-new" : "") },
-                  el(
-                    "div",
-                    { class: "row-main" },
-                    el("span", { class: "row-title", text: e.desc }),
-                    el("span", {
-                      class: "meta",
-                      text: [
-                        fmtDate(e.date),
-                        e.coef != null ? "coef " + fmt(e.coef) : null,
-                        e.note && isReal(e.note.value) && e.note.moy != null ? "promo " + fmt(e.note.moy) : null,
-                      ].filter(Boolean).join(", "),
-                    }),
-                  ),
-                  pill(e.note),
-                ),
-              ),
-            )
-          : el("p", { class: "meta", text: "Aucune évaluation pour l'instant" }),
-      );
-    }),
-  );
-}
-
-function statusBar() {
-  const parts = [];
-  if (state.busy) parts.push(el("span", { class: "spin", "aria-hidden": "true" }), el("span", { text: "Actualisation…" }));
-  else if (state.offline) parts.push(el("span", { text: `${state.error || "Hors ligne"}. Notes du ${timeAgo(state.fetchedAt)}.` }));
-  else if (state.fetchedAt) parts.push(el("span", { text: "À jour, " + timeAgo(state.fetchedAt) }));
-  return el(
-    "div",
-    { class: "status" + (state.offline ? " is-off" : ""), role: "status", "aria-live": "polite" },
-    ...parts,
-    el("button", { class: "btn ghost", type: "button", disabled: state.busy, text: "Actualiser", on: { click: () => refreshOrLogin() } }),
-  );
-}
-
-function semesterPicker(r) {
-  if (!r.semestres || r.semestres.length < 2) return null;
-  return el(
-    "label",
-    { class: "sem" },
-    el("span", { text: "Semestre" }),
-    el(
-      "select",
-      { on: { change: (ev) => refresh(ev.target.value) } },
-      r.semestres.map((s) => el("option", { value: s.id, selected: r.semestre && s.id === r.semestre.id, text: s.titre + (s.annee ? " (" + s.annee + ")" : "") })),
-    ),
-  );
-}
-
-function notesScreen() {
-  const r = state.releve;
-  return el("main", { class: "screen" }, statusBar(), hero(r), semesterPicker(r), latest(r), ues(r), modules(r));
-}
-
-// ---------------------------------------------------------------------------
 // Réglages
 // ---------------------------------------------------------------------------
+
+async function wipeAll() {
+  if (actions.beforeWipe) await actions.beforeWipe().catch(() => {});
+  await vault.wipe();
+  try {
+    await logout();
+  } catch {
+    /* hors ligne : la session expirera seule */
+  }
+  state.releve = null;
+  state.fetchedAt = null;
+  state.dist = {};
+  state.stack = [];
+  state.hasSealed = false;
+  await session(true).catch(() => {});
+  showLogin("Déconnecté. Tout a été effacé de cet appareil.");
+}
 
 function settingsScreen() {
   return el(
     "main",
     { class: "screen" },
     el("h1", { class: "page-title", text: "Réglages" }),
+    extraSettings.map((fn) => fn()),
     el(
       "section",
       { class: "block prose" },
       el("h2", { text: "Ce que garde ton téléphone" }),
       el("p", { text: "Ton dernier relevé et, si tu as choisi « Rester connecté », tes identifiants chiffrés. Le tout est chiffré par une clé que ce navigateur ne peut pas exporter." }),
       el("h2", { text: "Ce que garde le serveur" }),
-      el("p", { text: "Rien de tes notes ni de ton mot de passe. Seulement une session anonyme et des compteurs anti-abus." }),
+      el("p", { text: "Rien de tes notes ni de ton mot de passe (sauf si tu actives les notifications site fermé). Seulement une session et des compteurs anti-abus." }),
     ),
     el(
       "section",
@@ -381,16 +241,7 @@ function settingsScreen() {
         on: {
           click: async () => {
             if (!confirm("Effacer tes identifiants et tes notes de cet appareil ?")) return;
-            await vault.wipe();
-            try {
-              await logout();
-            } catch {
-              /* hors ligne : la session expirera seule */
-            }
-            state.releve = null;
-            state.fetchedAt = null;
-            await session(true).catch(() => {});
-            showLogin("Déconnecté. Tout a été effacé de cet appareil.");
+            await wipeAll();
           },
         },
       }),
@@ -399,47 +250,92 @@ function settingsScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation
+// Navigation : onglets + pile de vues (bouton retour et geste retour d'iOS)
 // ---------------------------------------------------------------------------
 
-const TABS = [
-  ["notes", "Notes"],
-  ["settings", "Réglages"],
-];
+function tabs() {
+  return [
+    { id: "notes", label: "Notes", screen: notesScreen },
+    { id: "absences", label: "Absences", screen: absencesScreen },
+    ...extraTabs,
+    { id: "settings", label: "Réglages", screen: settingsScreen },
+  ];
+}
+
+const VIEWS = registry.views;
+VIEWS.module = (v) => moduleScreen(v.code);
+VIEWS.ue = (v) => ueScreen(v.code);
+
+function go(view) {
+  state.stack.push(view);
+  history.pushState({ depth: state.stack.length }, "");
+  render();
+  window.scrollTo(0, 0);
+  if (view.type === "module") loadDist();
+}
+
+function back() {
+  if (state.stack.length) history.back();
+}
+
+window.addEventListener("popstate", (ev) => {
+  const depth = (ev.state && ev.state.depth) || 0;
+  if (depth < state.stack.length) {
+    state.stack.length = depth;
+    render();
+  }
+});
+
+function setTab(id) {
+  state.tab = id;
+  if (state.stack.length) {
+    const n = state.stack.length;
+    state.stack = [];
+    history.go(-n);
+  }
+  render();
+  window.scrollTo(0, 0);
+}
 
 function tabBar() {
   return el(
     "nav",
     { class: "tabs", "aria-label": "Sections" },
-    TABS.map(([id, label]) =>
-      el("button", {
-        type: "button",
-        class: "tab",
-        "data-tab": id,
-        "aria-current": state.tab === id ? "page" : null,
-        text: label,
-        on: {
-          click: () => {
-            state.tab = id;
-            render();
-            window.scrollTo(0, 0);
-          },
+    tabs().map((t) =>
+      el(
+        "button",
+        {
+          type: "button",
+          class: "tab",
+          "data-tab": t.id,
+          "aria-current": state.tab === t.id && !state.stack.length ? "page" : null,
+          on: { click: () => setTab(t.id) },
         },
-      }),
+        el("span", { text: t.label }),
+        t.badge && t.badge() ? el("span", { class: "badge", text: String(t.badge()) }) : null,
+      ),
     ),
   );
 }
 
 function render() {
   if (!state.releve) return;
-  mount(root, state.tab === "settings" ? settingsScreen() : notesScreen(), tabBar());
+  const top = state.stack[state.stack.length - 1];
+  let screen;
+  if (top && VIEWS[top.type]) screen = VIEWS[top.type](top);
+  else {
+    const t = tabs().find((x) => x.id === state.tab) || tabs()[0];
+    screen = t.screen();
+  }
+  mount(root, screen, tabBar());
 }
 
-async function refreshOrLogin() {
-  if (!(await refresh(state.releve && state.releve.semestre ? state.releve.semestre.id : undefined))) {
-    showLogin("Reconnecte-toi pour actualiser tes notes.");
-  }
-}
+setRender(render);
+Object.assign(actions, { go, back, refresh: refreshOrLogin, loadDist, rerender: render, setTab, wipeAll });
+
+// ---------------------------------------------------------------------------
+// Démarrage
+// ---------------------------------------------------------------------------
 
 async function boot() {
   if (window.trustedTypes && "serviceWorker" in navigator) {
@@ -454,8 +350,10 @@ async function boot() {
   } else if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
   }
+  history.replaceState({ depth: 0 }, "");
 
-  const cached = await vault.loadReleve().catch(() => null);
+  const [cached, dist] = await Promise.all([vault.loadReleve().catch(() => null), vault.loadDist().catch(() => null)]);
+  if (dist && typeof dist === "object") state.dist = dist;
   if (cached) {
     state.releve = cached.r;
     state.fetchedAt = cached.at;
@@ -469,6 +367,7 @@ async function boot() {
     if (!cached) mount(root, el("main", { class: "screen" }, el("p", { class: "form-error", role: "alert", text: e.message })));
     return;
   }
+  if (actions.onBoot) actions.onBoot();
   if (!(await refresh())) {
     if (!cached) showLogin();
     else {
@@ -478,4 +377,5 @@ async function boot() {
   }
 }
 
-boot();
+// Les modules optionnels (mode en ligne, thèmes) s'enregistrent avant le démarrage.
+Promise.allSettled([import("./online.js"), import("./themes.js")]).finally(boot);

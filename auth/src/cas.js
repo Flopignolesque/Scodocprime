@@ -12,7 +12,7 @@ export const ALLOWED_HOSTS = new Set([SCODOC_HOST, CAS_HOST]);
 export const BASE = `https://${SCODOC_HOST}`;
 
 const MAX_HOPS = 15;
-const MAX_REQUESTS = 30;
+const MAX_REQUESTS = 48; // connexion (~8) + relevé + jusqu'à 30 répartitions, sous la limite de 50 sous-requêtes
 const TIMEOUT_MS = 15000;
 const MAX_BODY = 4 * 1024 * 1024;
 

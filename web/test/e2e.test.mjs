@@ -97,6 +97,37 @@ export default async function ({ ok, section, BASE, fake, CANARY }) {
     );
     ok(extractable === false, "clé de l'appareil non exportable");
 
+    // Étape 2 : détail d'un module, UE + simulateur, absences, bouton retour.
+    await page.waitForFunction(() => !document.querySelector(".status .spin"), null, { timeout: 20000 });
+    await page.locator(".block:has(h2:text('Ressources et SAÉ')) .row-btn").first().click();
+    await page.waitForSelector(".eval-card");
+    ok((await page.locator(".eval-card").count()) === 2, "détail du module : ses évaluations");
+    ok((await page.locator(".promobar").count()) >= 1, "barre min / moyenne / max de la promo");
+    await page.waitForSelector("svg.histo", { timeout: 20000 });
+    ok((await page.locator("svg.histo rect.is-me").count()) === 1, "courbe de répartition avec ta position");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "module.png"), fullPage: true });
+    await page.goBack();
+    await page.waitForSelector(".hero");
+    ok(true, "retour (geste iOS / bouton précédent) : retour aux notes");
+    await page.locator(".ue .row-btn").first().click();
+    await page.waitForSelector(".sim");
+    const msg1 = await page.textContent(".sim-msg");
+    await page.locator(".sim-target input[type=range]").fill("16");
+    const msg2 = await page.textContent(".sim-msg");
+    ok(msg1 !== msg2 && /16|impossible|assuré|atteint/.test(msg2 + (await page.textContent(".sim-target"))), "simulateur : l'objectif change le résultat");
+    const before = await page.textContent(".sim-head .big");
+    await page.locator(".sim-row input[type=range]").first().fill("20");
+    ok((await page.textContent(".sim-head .big")) !== before || before === "20", "simulation libre recalculée");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "ue.png"), fullPage: true });
+    await page.click(".back");
+    await page.waitForSelector(".hero");
+    await page.click("[data-tab=absences]");
+    await page.waitForSelector(".abs-stats");
+    ok((await page.locator(".tag.bad").count()) === 1 && /Développement|window/.test(await page.textContent("main")), "onglet absences : liste et totaux");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "absences.png"), fullPage: true });
+    await page.click("[data-tab=notes]");
+    ok((await page.evaluate(() => window.__xss)) === undefined && (await page.locator("img, script:not([src])").count()) === 0, "écrans de détail : toujours aucun script injecté");
+
     // Rechargement : reconnexion automatique avec le blob scellé, sans retaper le mot de passe.
     const nPosts = fake.state.log.filter((l) => l.method === "POST").length;
     await page.reload();

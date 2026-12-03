@@ -88,6 +88,9 @@ export const forgetSealed = () => rawDel("sealed");
 export const saveReleve = (r) => putSecret("releve", { at: Date.now(), r });
 export const loadReleve = () => getSecret("releve");
 
+export const saveDist = (d) => putSecret("dist", d);
+export const loadDist = () => getSecret("dist");
+
 export const saveSeen = (map) => putSecret("seen", map);
 export const loadSeen = () => getSecret("seen");
 

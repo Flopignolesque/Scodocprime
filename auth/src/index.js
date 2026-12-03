@@ -92,14 +92,46 @@ async function recordFailure(env, keys, now) {
 // Coeur : connexion CAS + lecture du relevé
 // ---------------------------------------------------------------------------
 
-async function fetchReleve(env, creds, semId) {
+const MAX_DIST = 30; // reste sous la limite de 50 sous-requêtes par exécution du Worker
+const DIST_PARALLEL = 5;
+
+/** Répartition des notes de la promo pour une évaluation (requête listeNotes du site). */
+function distOf(raw) {
+  if (!Array.isArray(raw)) return null;
+  if (raw.length && String(raw[0]).toLowerCase() === "too low") return { few: true };
+  const values = raw.slice(0, 2000).map((x) => parseFloat(String(x).replace(",", "."))).filter((x) => Number.isFinite(x) && x >= 0 && x <= 20);
+  if (values.length < 5) return { few: true };
+  const bins = new Array(21).fill(0); // 21 colonnes comme sur le site et l'appli : 0, 1, …, 20
+  for (const v of values) bins[Math.min(20, Math.trunc(v))]++;
+  return { bins, n: values.length };
+}
+
+async function fetchReleve(env, creds, semId, distIds) {
   const sess = new CasSession(env);
   const raw = await getData(sess, "semestresEtudiant", "", creds);
   const sems = semestres(raw);
   if (!sems.length) throw new AuthError("upstream");
   const sem = (semId && sems.find((x) => x.id === semId)) || current(sems);
   const rel = await getData(sess, "relevéEtudiant", "&semestre=" + encodeURIComponent(sem.id), creds);
-  return releve(rel, sem, sems);
+  const out = releve(rel, sem, sems);
+  if (distIds && distIds.length) {
+    // Seulement des évaluations présentes dans CE relevé (pas de requête arbitraire vers ScoDoc).
+    const known = new Set(out.modules.flatMap((m) => m.evals.map((e) => e.id)));
+    const dist = {};
+    const queue = distIds.filter((x) => known.has(x)).slice(0, MAX_DIST);
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        try {
+          dist[id] = distOf(await getData(sess, "listeNotes", "&eval=" + encodeURIComponent(id), creds));
+        } catch {
+          dist[id] = null; // la répartition est un bonus : son échec ne casse pas le relevé
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: DIST_PARALLEL }, worker));
+    out.dist = dist;
+  }
+  return out;
 }
 
 async function readEnvelope(req) {
@@ -164,10 +196,13 @@ async function loginOrRefresh(req, env, now, purpose) {
     const wantSeal = purpose === "refresh" || payload.remember === true;
     const sealed = wantSeal ? await seal(env, creds, pub, now + SEAL_TTL) : null;
     const semId = typeof payload.sem === "string" && /^\d{1,12}$/.test(payload.sem) ? payload.sem : null;
+    const distIds = Array.isArray(payload.dist)
+      ? [...new Set(payload.dist.filter((x) => typeof x === "string" && /^\d{1,12}$/.test(x)))].slice(0, MAX_DIST)
+      : null;
 
     let data;
     try {
-      data = await fetchReleve(env, creds, semId);
+      data = await fetchReleve(env, creds, semId, distIds);
     } catch (e) {
       if (e instanceof AuthError && e.code === "badcreds") {
         await recordFailure(env, { ipFail: ipKey + ":f", userFail: userKey + ":f" }, now);
