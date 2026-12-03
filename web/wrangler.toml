@@ -23,12 +23,7 @@ database_id = "8a0ef921-c862-49f0-a4f8-3e5af864ffb0"
 binding = "AUTH"
 service = "scodocprime-auth"
 
-# Serveur des paris : point d'entrée INTERNE (classe Internal), joignable seulement par cette liaison.
-[[services]]
-binding = "PARIS"
-service = "scodocprime-paris"
-entrypoint = "Internal"
 
-# Notifications (événements du mode en ligne, nouvelles notes si l'option est activée).
+# Notifications de nouvelles notes (si l'option est activée) et alertes de sécurité.
 [triggers]
 crons = ["*/10 * * * *"]

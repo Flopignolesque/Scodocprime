@@ -14,13 +14,14 @@
 - `web_sessions` : empreinte SHA-256 du cookie, id public, jeton CSRF. Aucune donnée de la fac.
 - Base auth : nonces (4 min), compteurs de tentatives indexés par HMAC de l'IP / de l'identifiant, nombre d'échecs par tranche de 10 min.
 - `push_subs` (base paris) : adresse du service de push de l'appareil (Apple/Google/Mozilla/Microsoft uniquement) + ses clés publiques. Aucune note.
-- Mode en ligne : seulement l'empreinte du code de récupération (comme pour l'appli Android). Le code n'est jamais stocké, ni chez nous ni dans le navigateur.
+- Le site n'a plus de mode en ligne (ni paris, ni boutique) : aucune route du jeu n'est joignable depuis le site, et le Worker web n'a plus de liaison vers le serveur des paris.
+- Thèmes : 100 % locaux (IndexedDB chiffré), rien n'est envoyé au serveur. Pas de thèmes de la boutique ni de thèmes 18+ sur le site.
 
 ## Option « notifications site fermé » (désactivée par défaut)
 - Activée : table `notify` de la base auth = identifiants chiffrés en enveloppe. Une clé aléatoire par appareil (DEK, AES-256-GCM) chiffre
   `{identifiant, mot de passe}` (AAD = id public de l'appareil) ; la DEK est chiffrée par la clé maîtresse `AUTH_MASTER_KEY_V<n>` (secret Worker).
 - Notes déjà vues : seulement des HMAC (`AUTH_NOTES_KEY`), jamais une note. La notification dit « Nouvelle note en R3.01 », sans la valeur.
-- Effacement : bouton « Effacer mes identifiants du serveur », déconnexion, suppression du compte (tous les appareils reliés),
+- Effacement : bouton « Effacer mes identifiants du serveur », « Couper » les notifications, déconnexion,
   mot de passe changé (détecté au prochain essai), ou 14 jours sans vérification réussie.
 - Rotation de la clé maîtresse : poser `AUTH_MASTER_KEY_V2` puis `AUTH_MASTER_KEY_VERSION=2` (secrets du Worker auth) ; le cron horaire
   rechiffre les DEK ; quand `SELECT COUNT(*) FROM notify WHERE kv = 1` vaut 0, supprimer `AUTH_MASTER_KEY_V1`.

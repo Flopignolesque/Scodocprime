@@ -12,7 +12,6 @@ export const state = {
   error: null,
   offline: false,
   hasSealed: false,
-  online: null, // données du mode en ligne (étape 3)
 };
 
 let renderFn = () => {};

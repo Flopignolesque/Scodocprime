@@ -191,7 +191,7 @@ async function main() {
     ctx_codes = [];
     const ctx = { fake, push, BASE, USER, CANARY, Client, ok, section, responses, secrets, codes: ctx_codes };
     await (await import("./api.test.mjs")).default(ctx);
-    await (await import("./online.test.mjs")).default(ctx);
+    await (await import("./notify.test.mjs")).default(ctx);
     if (!process.env.SKIP_E2E) await (await import("./e2e.test.mjs")).default(ctx);
     await ctx.rateLimitTests(); // en dernier : bloque l'IP et l'identifiant de test pendant 10 min
   } finally {
@@ -226,9 +226,6 @@ async function main() {
   const hits = [];
   scanDir(PERSIST, [CANARY, USER], hits);
   ok(hits.length === 0, "aucun fichier des bases D1 (SQLite + WAL) ne contient le mot de passe ni l'identifiant (option notifications comprise)" + (hits.length ? " : " + hits.join(", ") : ""));
-  const codeHits = [];
-  scanDir(PERSIST, ctx_codes, codeHits);
-  ok(ctx_codes.length > 0 && codeHits.length === 0, "aucun code de récupération stocké en clair (seulement son empreinte)" + (codeHits.length ? " : " + codeHits.join(", ") : ""));
   const pushLeak = push.received.filter((r) => r.body.includes(Buffer.from(CANARY)) || r.body.includes(Buffer.from("17.25")) || r.body.includes(Buffer.from("17,25")));
   ok(push.received.length > 0 && pushLeak.length === 0, "aucune notification ne contient le mot de passe ni une note (et elles sont chiffrées)");
   const upstreamLeak = fake.state.log.filter((l) => l.host !== "cas" && (l.body + l.path + JSON.stringify(l.headers)).includes(CANARY));

@@ -128,38 +128,8 @@ export default async function ({ ok, section, BASE, fake, CANARY }) {
     await page.click("[data-tab=notes]");
     ok((await page.evaluate(() => window.__xss)) === undefined && (await page.locator("img, script:not([src])").count()) === 0, "écrans de détail : toujours aucun script injecté");
 
-    // Étape 3 : mode en ligne, avec un nom de groupe et une question de pari piégés.
-    await page.click("[data-tab=online]");
-    await page.waitForSelector("#olpseudo");
-    await page.fill("#olpseudo", "Zoe" + Math.random().toString(36).slice(2, 6));
-    await page.locator("form:has(#olpseudo) button[type=submit]").click();
-    await page.waitForSelector(".code-box");
-    ok(/^[a-f0-9]{64}$/.test((await page.textContent(".code-box")).trim()), "création du compte : code de récupération affiché une fois");
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "code.png") });
-    await page.click("text=C'est noté");
-    await page.waitForSelector(".wallet");
-    ok((await page.locator(".quest").count()) === 4, "quêtes du jour et de la semaine affichées");
-    await page.fill("input[placeholder='Nom du groupe']", '<img src=x onerror=window.__xss=6>Potes');
-    await page.click("form:has(input[placeholder='Nom du groupe']) button");
-    await page.waitForSelector("text=Code ");
-    await page.locator(".rows .row-btn:has-text('Potes')").first().click();
-    await page.waitForSelector("text=Nouveau pari");
-    await page.click("text=Nouveau pari");
-    await page.selectOption("select >> nth=0", "libre");
-    await page.fill("input[placeholder='Qui arrive en retard demain ?']", '<script>window.__xss=7</script><img src=x onerror="window.__xss=8"> Qui gagne ?');
-    await page.fill("textarea", "<b>Moi</b>\nToi");
-    await page.click("text=Créer le pari");
-    await page.waitForSelector(".row-btn:has-text('Qui gagne')", { timeout: 10000 });
-    await page.locator(".row-btn:has-text('Qui gagne')").first().click();
-    await page.waitForSelector("text=Donner la réponse");
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "pari.png"), fullPage: true });
-    ok((await page.textContent("h1.page-title")).includes("<script>window.__xss=7</script>"), "question piégée affichée comme du texte");
-    ok((await page.evaluate(() => window.__xss)) === undefined && (await page.locator("img, script:not([src]), b").count()) === 0, "XSS via nom de groupe, question et choix : rien exécuté, aucune balise injectée");
-    await page.click(".back");
-    await page.click(".back");
-    await page.waitForSelector(".wallet");
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "online.png"), fullPage: true });
-    await page.click("[data-tab=notes]");
+    // Le mode en ligne n'existe plus sur le site.
+    ok((await page.locator("[data-tab=online]").count()) === 0, "pas d'onglet « En ligne »");
 
     // Étape 4 : thèmes + gacha.
     for (let i = 0; i < 25; i++) {
@@ -170,7 +140,6 @@ export default async function ({ ok, section, BASE, fake, CANARY }) {
     await page.waitForSelector(".gacha-card");
     ok(/25/.test(await page.textContent(".abs-stats")), "gacha : chaque appui sur la moyenne compte comme un tirage");
     ok((await page.locator(".row-title:text-is('???')").count()) === 3, "thèmes Secrets cachés (???) tant qu'ils ne sont pas obtenus");
-    ok((await page.locator(".row-title:text-is('Hentai')").count()) === 0, "thèmes 18+ masqués par défaut");
     const sim = await page.evaluate(() => import("/js/themes.js").then((m) => m.simulate(600)));
     ok(sim.got >= 1, "garantie : au moins un thème en 600 tirages");
     await page.locator(".theme-row:has-text('Violet') button").click();
@@ -178,7 +147,7 @@ export default async function ({ ok, section, BASE, fake, CANARY }) {
     ok(["#6B4EBF", "#D0BCFF"].includes(await accent()), "équiper un thème change les couleurs");
     ok(!!(await page.waitForSelector(".theme-row:has-text('Violet') .tag.ok", { timeout: 5000 }).catch(() => null)), "thème marqué « équipé »");
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "themes.png"), fullPage: true });
-    ok((await page.locator(".theme-row:has-text('Bureau 98') button").count()) === 1, "thèmes de la boutique proposés en Scoins");
+    ok((await page.locator(".theme-row:has-text('Bureau 98')").count()) === 0 && !/Scoins|18\+/.test(await page.textContent("main")), "ni thèmes de la boutique ni option 18+");
     await page.click("[data-tab=notes]");
 
     // Rechargement : reconnexion automatique avec le blob scellé, sans retaper le mot de passe.

@@ -188,49 +188,6 @@ async function toAuth(env, path, init, s, req) {
   return new Response(body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
 }
 
-// ---------------------------------------------------------------------------
-// Mode en ligne : relais vers le serveur des paris (point d'entrée interne, service binding)
-// ---------------------------------------------------------------------------
-
-// Routes du jeu autorisées depuis le site (le reste est refusé ici, avant même d'atteindre le serveur).
-const ONLINE_ROUTES = [
-  ["GET", /^\/me$/], ["POST", /^\/me$/], ["POST", /^\/daily$/], ["GET", /^\/me\/pending$/], ["GET", /^\/me\/events$/],
-  ["GET", /^\/leaderboard$/], ["GET", /^\/quests$/], ["POST", /^\/quests\/[a-z0-9]{2,20}\/claim$/],
-  ["POST", /^\/groups$/], ["POST", /^\/groups\/join$/], ["GET", /^\/groups\/\d{1,10}$/], ["POST", /^\/groups\/\d{1,10}\/leave$/],
-  ["POST", /^\/bets$/], ["GET", /^\/bets\/\d{1,10}$/], ["POST", /^\/bets\/\d{1,10}\/(wager|report|resolve|cancel)$/],
-  ["POST", /^\/roulette\/spin$/],
-  ["GET", /^\/bj\/solo$/], ["POST", /^\/bj\/solo\/(start|hit|stand|double)$/],
-  ["GET", /^\/bj\/tables$/], ["POST", /^\/bj\/tables$/], ["GET", /^\/bj\/tables\/\d{1,10}$/],
-  ["POST", /^\/bj\/tables\/\d{1,10}\/(join|leave|bet|deal|hit|stand|double|next)$/],
-  ["POST", /^\/me\/profile$/], ["GET", /^\/friends$/], ["POST", /^\/friends\/request$/], ["GET", /^\/friends\/\d{1,10}$/],
-  ["POST", /^\/friends\/\d{1,10}\/(accept|remove)$/], ["POST", /^\/shop\/buy$/],
-  ["GET", /^\/trades$/], ["POST", /^\/trades$/], ["POST", /^\/trades\/\d{1,10}\/(accept|decline|cancel)$/],
-];
-const QUERY_KEYS = { since: /^\d{1,12}$/, groupId: /^\d{1,10}$/ };
-
-function onlineQuery(url) {
-  const q = new URLSearchParams();
-  for (const [k, re] of Object.entries(QUERY_KEYS)) {
-    const v = url.searchParams.get(k);
-    if (v != null && re.test(v)) q.set(k, v);
-  }
-  return q.toString();
-}
-
-async function online(req, env, now, url, sub) {
-  const m = req.method;
-  if (!ONLINE_ROUTES.some(([mm, re]) => mm === m && re.test(sub))) throw new HttpError(404, "Introuvable");
-  const s = m === "GET" ? await loadSession(env, req, now) : await requireWrite(env, req, now);
-  if (!s) throw new HttpError(401, "Session expirée, recharge la page");
-  if (s.user_id == null) throw new HttpError(401, "Mode en ligne non activé");
-  const body = m === "POST" ? await readBody(req) : "";
-  const r = await env.PARIS.call(s.user_id, m, sub, onlineQuery(url), body);
-  if (r.data && r.data.unlinked) await env.DB.prepare("UPDATE web_sessions SET user_id = NULL WHERE id_hash = ?").bind(s.id_hash).run();
-  return json(r.data, r.status);
-}
-
-const CODE_RE = /^[a-f0-9]{64}$/i;
-
 async function parseJson(req) {
   const text = await readBody(req);
   try {
@@ -239,32 +196,6 @@ async function parseJson(req) {
   } catch {
     throw new HttpError(400, "Requête invalide");
   }
-}
-
-async function linkAccount(req, env, now) {
-  const s = await requireWrite(env, req, now);
-  const ipKey = await hmac(env, "ip", clientIp(req));
-  await rateLimit(env, "lk:" + ipKey, now, 10, 3600 * 1000);
-  await rateLimit(env, "lks:" + s.pub_id, now, 10, 3600 * 1000);
-  const b = await parseJson(req);
-  const code = typeof b.code === "string" ? b.code.trim() : "";
-  if (!CODE_RE.test(code)) throw new HttpError(400, "Le code de récupération fait 64 caractères (0-9, a-f)");
-  const u = await env.PARIS.link(code);
-  b.code = null;
-  if (!u) throw new HttpError(401, "Code de récupération inconnu");
-  await env.DB.prepare("UPDATE web_sessions SET user_id = ? WHERE id_hash = ?").bind(u.userId, s.id_hash).run();
-  return json({ ok: true, pseudo: u.pseudo });
-}
-
-async function registerAccount(req, env, now) {
-  const s = await requireWrite(env, req, now);
-  if (s.user_id != null) throw new HttpError(400, "Cet appareil est déjà relié à un compte");
-  const b = await parseJson(req);
-  const r = await env.PARIS.register(String(b.pseudo ?? ""), b.allowBets !== false, await hmac(env, "ip", clientIp(req)));
-  if (r.status !== 200) return json(r.data, r.status);
-  await env.DB.prepare("UPDATE web_sessions SET user_id = ? WHERE id_hash = ?").bind(r.data.userId, s.id_hash).run();
-  // Le code de récupération est montré UNE fois au joueur ; il n'est gardé ni ici ni dans le navigateur.
-  return json({ code: r.data.token, me: r.data.me });
 }
 
 async function forgetDevice(env, s) {
@@ -298,11 +229,10 @@ async function pushRoutes(req, env, now, url, p) {
     await rateLimit(env, "ps:" + s.pub_id, now, 20, 3600 * 1000);
     const sub = checkSubscription(await parseJson(req));
     if (!sub) throw new HttpError(400, "Abonnement refusé (service de notification inconnu)");
-    const last = s.user_id != null ? await env.DB.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE user_id = ?").bind(s.user_id).first() : { id: 0 };
     await env.DB.prepare(
       "INSERT INTO push_subs(pub_id, endpoint, p256dh, auth, last_event_id, created) VALUES(?, ?, ?, ?, ?, ?) " +
         "ON CONFLICT(pub_id) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth, failures = 0",
-    ).bind(s.pub_id, sub.endpoint, sub.p256dh, sub.auth, last.id, now).run();
+    ).bind(s.pub_id, sub.endpoint, sub.p256dh, sub.auth, 0, now).run();
     return json({ ok: true });
   }
   if (p === "/api/push/unsubscribe" && req.method === "POST") {
@@ -334,26 +264,6 @@ async function pushRoutes(req, env, now, url, p) {
   throw new HttpError(404, "Introuvable");
 }
 
-// Textes des notifications du mode en ligne : courts, sans aucune note.
-function describeEvent(e) {
-  const p = e.payload || {};
-  const q = String(p.question || "").slice(0, 90);
-  switch (e.type) {
-    case "bet_won": return { title: `Pari gagné : +${Number(p.payout) || 0} Scoins`, body: q };
-    case "bet_lost": return { title: "Pari perdu", body: q };
-    case "bet_refund": return { title: `Mise remboursée (${Number(p.stake) || 0})`, body: q };
-    case "bet_cancelled": return { title: "Pari annulé, mise remboursée", body: q };
-    case "bet_new": return { title: `Nouveau pari de ${String(p.by || "").slice(0, 20)}`, body: q };
-    case "friend_request": return { title: "Demande d'ami", body: `${String(p.from || "").slice(0, 20)} veut t'ajouter` };
-    case "friend_accepted": return { title: "Nouvel ami", body: `${String(p.by || "").slice(0, 20)} a accepté ta demande` };
-    case "trade_offer": return { title: "Proposition d'échange", body: `De ${String(p.from || "").slice(0, 20)}` };
-    case "trade_accepted": return { title: "Échange accepté", body: `Par ${String(p.by || "").slice(0, 20)}` };
-    case "trade_declined": return { title: "Échange refusé", body: `Par ${String(p.by || "").slice(0, 20)}` };
-    case "table_open": return { title: "Table de blackjack ouverte", body: `Par ${String(p.by || "").slice(0, 20)}` };
-    default: return null;
-  }
-}
-
 async function deliver(env, row, msg, subject, now) {
   const r = await sendPush(env, row, msg, subject, now);
   if (r === "gone") await env.DB.prepare("DELETE FROM push_subs WHERE pub_id = ?").bind(row.pub_id).run();
@@ -362,7 +272,7 @@ async function deliver(env, row, msg, subject, now) {
   return r;
 }
 
-const MAX_PUSH_PER_RUN = 25;
+const MAX_PUSH_PER_RUN = 25; // notifications envoyées au plus par passage du cron
 const MAX_NOTES_CHECKS_PER_RUN = 8; // chaque vérification = une connexion CAS dans le Worker auth
 const NOTES_EVERY = 30 * 60 * 1000;
 
@@ -372,24 +282,7 @@ async function cron(env, now) {
   // Abonnements orphelins (session expirée ou effacée) ou en échec répété : supprimés.
   await env.DB.prepare("DELETE FROM push_subs WHERE failures >= 20 OR pub_id NOT IN (SELECT pub_id FROM web_sessions)").run();
 
-  // 1. Événements du mode en ligne.
-  const subs = (await env.DB.prepare(
-    `SELECT p.*, w.user_id FROM push_subs p JOIN web_sessions w ON w.pub_id = p.pub_id
-     WHERE w.user_id IS NOT NULL AND EXISTS (SELECT 1 FROM events e WHERE e.user_id = w.user_id AND e.id > p.last_event_id) LIMIT ?`,
-  ).bind(MAX_PUSH_PER_RUN).all()).results;
-  for (const row of subs) {
-    const evs = (await env.DB.prepare("SELECT id, type, payload FROM events WHERE user_id = ? AND id > ? ORDER BY id LIMIT 20").bind(row.user_id, row.last_event_id).all()).results
-      .map((e) => ({ id: e.id, type: e.type, payload: JSON.parse(e.payload) }));
-    if (!evs.length) continue;
-    await env.DB.prepare("UPDATE push_subs SET last_event_id = ? WHERE pub_id = ?").bind(evs[evs.length - 1].id, row.pub_id).run();
-    const described = evs.map(describeEvent).filter(Boolean);
-    if (!described.length) continue;
-    const msg = described.length === 1 ? described[0] : { title: `${described.length} nouveautés en ligne`, body: described.map((d) => d.title).join(" · ") };
-    await deliver(env, row, { ...msg, url: "/#online", tag: "online" }, subject, now);
-    sent++;
-  }
-
-  // 2. Nouvelles notes (option « site fermé »), au plus une vérification par appareil toutes les 30 min.
+  // 1. Nouvelles notes (option « site fermé »), au plus une vérification par appareil toutes les 30 min.
   const due = (await env.DB.prepare(
     "SELECT * FROM push_subs WHERE notes_notify = 1 AND last_notes_check <= ? ORDER BY last_notes_check LIMIT ?",
   ).bind(now - (env.TEST_PUSH ? 0 : NOTES_EVERY), MAX_NOTES_CHECKS_PER_RUN).all()).results;
@@ -417,7 +310,7 @@ async function cron(env, now) {
     }
   }
 
-  // 3. Alerte de pic d'échecs de connexion (appareils admin listés dans le secret ADMIN_PUBS).
+  // 2. Alerte de pic d'échecs de connexion (appareils admin listés dans le secret ADMIN_PUBS).
   try {
     const r = await env.AUTH.fetch("https://auth.internal/alerts");
     const a = await r.json();
@@ -449,7 +342,7 @@ async function api(req, env, now) {
       s = created.s;
       headers["Set-Cookie"] = setCookie(created.sid);
     } else if (s.touched) headers["Set-Cookie"] = setCookie(s.touched);
-    return json({ csrf: s.csrf, pub: s.pub_id, online: s.user_id != null }, 200, headers);
+    return json({ csrf: s.csrf, pub: s.pub_id }, 200, headers);
   }
 
   if (p === "/api/session/logout" && m === "POST") {
@@ -467,26 +360,6 @@ async function api(req, env, now) {
     return toAuth(env, p.slice("/api/notes".length), { method: "POST", body }, s, req);
   }
 
-  if (p === "/api/online/link" && m === "POST") return linkAccount(req, env, now);
-  if (p === "/api/online/register" && m === "POST") return registerAccount(req, env, now);
-  if (p === "/api/online/unlink" && m === "POST") {
-    const s = await requireWrite(env, req, now);
-    await env.DB.prepare("UPDATE web_sessions SET user_id = NULL WHERE id_hash = ?").bind(s.id_hash).run();
-    return json({ ok: true });
-  }
-  if (p === "/api/online/delete" && m === "POST") {
-    const s = await requireWrite(env, req, now);
-    const b = await parseJson(req);
-    if (b.confirm !== "SUPPRIMER") throw new HttpError(400, "Confirmation manquante");
-    // Tous les appareils reliés à ce compte : abonnements push et identifiants stockés pour les notifications.
-    const pubs = s.user_id != null
-      ? (await env.DB.prepare("SELECT pub_id FROM web_sessions WHERE user_id = ?").bind(s.user_id).all()).results.map((r) => r.pub_id)
-      : [];
-    if (s.user_id != null) await env.PARIS.deleteAccount(s.user_id);
-    for (const pub_id of new Set([s.pub_id, ...pubs])) await forgetDevice(env, { pub_id });
-    return json({ ok: true, deleted: true });
-  }
-  if (p.startsWith("/api/online/")) return online(req, env, now, url, p.slice("/api/online".length));
   if (p.startsWith("/api/push/")) return pushRoutes(req, env, now, url, p);
 
   throw new HttpError(404, "Introuvable");

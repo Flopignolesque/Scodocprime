@@ -3,21 +3,19 @@
 // - raretés du gacha : Commun 1 %, Rare 0,1 %, Épique 0,03 %, Secret 0,001 % (par thème manquant) ;
 // - pas de doublons ; garantie Rare/Épique tous les 600 tirages (0,7 % de chance d'un Secret à la place) ;
 // - ON FIRE : appuis d'affilée (moins de 5 s d'écart) → ×2 tous les 1000 appuis, ×5 maximum.
-// État local (IndexedDB chiffré), comme sur Android ; seul un résumé part au serveur (/me/profile).
-// Les thèmes de la boutique sont ceux achetés en Scoins (serveur).
+// État local uniquement (IndexedDB chiffré) : rien ne part au serveur.
+// Le site ne propose ni les thèmes de la boutique ni les thèmes 18+ (absents de themes-data.js).
 
-import { post } from "./api.js";
 import { el } from "./dom.js";
-import { actions, registry, state } from "./state.js";
+import { actions, registry } from "./state.js";
 import { THEMES } from "./themes-data.js";
 import * as vault from "./vault.js";
 
-const PROB = { COMMUN: 0.01, RARE: 0.001, EPIQUE: 0.0003, LEGENDAIRE: 0.0001, SECRET: 0.00001 };
+const PROB = { COMMUN: 0.01, RARE: 0.001, EPIQUE: 0.0003, SECRET: 0.00001 };
 const RARITY = {
   COMMUN: { label: "Commun", color: "#9E9E9E", pct: "1 %" },
   RARE: { label: "Rare", color: "#2F80ED", pct: "0,1 %" },
   EPIQUE: { label: "Épique", color: "#9B51E0", pct: "0,03 %" },
-  LEGENDAIRE: { label: "Légendaire", color: "#F2B01E", pct: "boutique" },
   SECRET: { label: "Secret", color: "#FF4FD8", pct: "0,001 %" },
 };
 const PITY_LIMIT = 600;
@@ -40,18 +38,15 @@ const FONT = {
 };
 
 const byId = new Map(THEMES.map((t) => [t.id, t]));
-const GACHA = THEMES.filter((t) => t.rarity && !t.shop);
-const SHOP = THEMES.filter((t) => t.shop);
+const GACHA = THEMES.filter((t) => t.rarity && PROB[t.rarity] && !t.shop && !t.nsfw);
 
 const g = {
   owned: {}, // id -> 1 (gacha)
   rolls: 0,
   pity: 0,
   equipped: "auto",
-  nsfw: false,
   streak: 0,
   lastTap: 0,
-  shop: [], // thèmes de la boutique possédés (serveur)
   loaded: false,
 };
 
@@ -105,8 +100,7 @@ const isOwned = (id) => {
   const t = byId.get(id);
   if (!t) return false;
   if (!t.rarity) return true;
-  if (t.shop) return g.shop.includes(id);
-  return !!g.owned[id];
+  return GACHA.includes(t) && !!g.owned[id];
 };
 
 async function equip(id) {
@@ -114,7 +108,6 @@ async function equip(id) {
   g.equipped = id;
   applyTheme(id);
   await vault.savePref("equipped", id).catch(() => {});
-  syncProfile();
   actions.rerender();
 }
 
@@ -203,7 +196,6 @@ function tapAverage(ev) {
   } else if (fireBadge) fireBadge.textContent = "";
   if (r.theme) {
     showWin(r.theme, r.fromPity);
-    syncProfile();
   }
 }
 
@@ -243,28 +235,6 @@ function showWin(t, fromPity) {
 }
 
 // ---------------------------------------------------------------------------
-// Profil en ligne (résumé seulement : compteurs + thème équipé)
-// ---------------------------------------------------------------------------
-
-let profileTimer = null;
-function syncProfile() {
-  clearTimeout(profileTimer);
-  profileTimer = setTimeout(() => {
-    const ol = actions.online;
-    if (!ol || !ol.linked) return;
-    const eq = byId.get(g.equipped) || byId.get("auto");
-    const visible = THEMES.filter((t) => t.rarity && (g.nsfw || !t.nsfw));
-    post("/api/online/me/profile", {
-      themes: visible.filter((t) => isOwned(t.id)).length,
-      themesTotal: visible.length,
-      secrets: GACHA.filter((t) => t.rarity === "SECRET" && g.owned[t.id]).length,
-      equipped: eq.name,
-      equippedEmoji: eq.emoji,
-    }).catch(() => {});
-  }, 3000);
-}
-
-// ---------------------------------------------------------------------------
 // Écran Collection
 // ---------------------------------------------------------------------------
 
@@ -285,8 +255,6 @@ function themeRow(t) {
     right = g.equipped === t.id
       ? el("span", { class: "tag ok", text: "équipé" })
       : el("button", { class: "btn small", type: "button", text: "Équiper", on: { click: () => equip(t.id) } });
-  } else if (t.shop) {
-    right = el("button", { class: "btn small ghost", type: "button", text: `${t.shop} Scoins`, on: { click: () => (actions.online && actions.online.linked ? actions.go({ type: "shop", online: true }) : actions.setTab("online")) } });
   } else right = el("span", { class: "meta", text: rar.pct });
   return el(
     "li",
@@ -303,24 +271,11 @@ function themeRow(t) {
 }
 
 function collectionScreen() {
-  const visible = THEMES.filter((t) => g.nsfw || !t.nsfw);
+  const visible = THEMES.filter((t) => !t.rarity || GACHA.includes(t));
   const collectible = visible.filter((t) => t.rarity);
   const ownedCount = collectible.filter((t) => isOwned(t.id)).length;
   const left = missing();
   const chance = left.reduce((s, t) => s + PROB[t.rarity], 0);
-  const nsfw = el("input", {
-    id: "nsfw",
-    type: "checkbox",
-    checked: g.nsfw,
-    on: {
-      change: async (e) => {
-        g.nsfw = e.target.checked;
-        await vault.savePref("nsfw", g.nsfw).catch(() => {});
-        if (!g.nsfw && byId.get(g.equipped)?.nsfw) await equip("auto");
-        actions.rerender();
-      },
-    },
-  });
   const group = (title, list) => (list.length ? [el("h2", { text: title }), el("ul", { class: "rows" }, list.map(themeRow))] : null);
   return el(
     "main",
@@ -340,9 +295,7 @@ function collectionScreen() {
       el("p", { class: "meta", text: "Rare ou Épique garanti tous les 600 tirages. ON FIRE : appuie sans t'arrêter, ×2 tous les 1000 appuis (×5 max)." }),
     ),
     group("De base", visible.filter((t) => !t.rarity)),
-    group("Gacha", visible.filter((t) => t.rarity && !t.shop)),
-    group("Boutique (Scoins)", visible.filter((t) => t.shop)),
-    el("label", { class: "check nsfw-toggle", for: "nsfw" }, nsfw, el("span", { text: "Afficher les thèmes 18+" })),
+    group("Gacha", visible.filter((t) => t.rarity)),
   );
 }
 
@@ -354,43 +307,26 @@ registry.tabs.push({ id: "collection", label: "Thèmes", screen: collectionScree
 
 actions.tapAverage = tapAverage;
 actions.equipTheme = equip;
-actions.nsfwVisible = () => g.nsfw;
-actions.themeInfo = (id) => {
-  const t = byId.get(id);
-  return t ? { name: t.name, emoji: t.emoji, nsfw: t.nsfw, rarity: t.rarity ? RARITY[t.rarity].label : "" } : null;
-};
 const prevWipe = actions.beforeWipe;
 actions.beforeWipe = async () => {
   if (prevWipe) await prevWipe();
   clearTimeout(saveTimer);
-  clearTimeout(profileTimer);
-  Object.assign(g, { owned: {}, rolls: 0, pity: 0, equipped: "auto", nsfw: false, shop: [] });
+  Object.assign(g, { owned: {}, rolls: 0, pity: 0, equipped: "auto" });
   applyTheme("auto");
-};
-const prevMe = actions.onOnlineMe;
-actions.onOnlineMe = (me) => {
-  if (prevMe) prevMe(me);
-  g.shop = Array.isArray(me.shop) ? me.shop.map(String) : [];
-  if (byId.get(g.equipped)?.shop && !g.shop.includes(g.equipped)) {
-    g.equipped = "auto"; // thème échangé ou vendu : on revient au thème de base
-    applyTheme("auto");
-  }
-  syncProfile();
 };
 
 // Chargé avant le premier affichage (app.js attend ce module).
-const [saved, eq, nsfw] = await Promise.all([
+const [saved, eq] = await Promise.all([
   vault.loadPref("gacha").catch(() => null),
   vault.loadPref("equipped").catch(() => null),
-  vault.loadPref("nsfw").catch(() => null),
 ]);
 if (saved && typeof saved === "object") {
   g.owned = saved.owned && typeof saved.owned === "object" ? saved.owned : {};
   g.rolls = Number(saved.rolls) || 0;
   g.pity = Number(saved.pity) || 0;
 }
-g.nsfw = nsfw === true;
-g.equipped = typeof eq === "string" && byId.has(eq) ? eq : "auto";
+// Un thème retiré du site (boutique, 18+) qui était équipé : retour au thème de base.
+g.equipped = typeof eq === "string" && isOwned(eq) ? eq : "auto";
 applyTheme(g.equipped);
 g.loaded = true;
 
