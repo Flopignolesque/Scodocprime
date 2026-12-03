@@ -10,11 +10,8 @@ logpush = false
 [observability]
 enabled = false
 
-# Le Worker passe AVANT les fichiers statiques : il ajoute les en-têtes de sécurité partout.
-[assets]
-directory = "public"
-binding = "ASSETS"
-run_worker_first = true
+# Les fichiers du site sont embarqués dans le Worker (npm run build → src/assets.gen.js) :
+# un seul chemin de réponse, qui ajoute toujours les en-têtes de sécurité.
 
 # Base du serveur des paris (sessions web, limites). Même base que server/wrangler.toml.
 [[d1_databases]]

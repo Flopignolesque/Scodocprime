@@ -68,7 +68,7 @@ jobs:
           find_db() { "$W" d1 list --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s);const d=l.find(x=>x.name===process.argv[1]);process.stdout.write(d?(d.uuid||d.database_id||""):"")})' "$1"; }
           AUTH_DB=$(find_db scodocprime-auth)
           if [ -z "$AUTH_DB" ]; then "$W" d1 create scodocprime-auth --location weur >/dev/null; AUTH_DB=$(find_db scodocprime-auth); fi
-          sed -i "s/00000000-0000-0000-0000-00000000a017/$AUTH_DB/" ../auth/wrangler.toml
+          grep -q "$AUTH_DB" ../auth/wrangler.toml || { echo "database_id de auth/wrangler.toml différent de la base réelle"; exit 1; }
 
           (cd ../server && "$W" d1 migrations apply scodocprime --remote)
           (cd ../auth && "$W" d1 migrations apply scodocprime-auth --remote)
@@ -76,8 +76,36 @@ jobs:
           "$W" deploy -c ../auth/wrangler.toml
           node ../auth/scripts/ensure-secrets.mjs ../auth/wrangler.toml AUTH_ECDH_PRIV:ecdh AUTH_SEAL_KEY:key32 AUTH_HMAC_KEY:key32
 
+          node scripts/build-assets.mjs
           "$W" deploy -c wrangler.toml | tee deploy.log
           node ../auth/scripts/ensure-secrets.mjs wrangler.toml WEB_HMAC_KEY:key32
           URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
           echo "Site : $URL"
           echo "### Site : $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  # Vérifie le site EN LIGNE (en-têtes, cookie, CSRF, auth non exposé) après chaque déploiement.
+  verify:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      U: https://scodocprime-web.florian-taesch-wolffer-gaming.workers.dev
+    steps:
+      - name: Vérifications de sécurité sur le site déployé
+        run: |
+          set -u; fail=0
+          check() { if eval "$2"; then echo "ok    $1"; else echo "ÉCHEC $1"; fail=1; fi; }
+          H=$(curl -sS -D - -o /dev/null "$U/")
+          check "page d'accueil 200" 'echo "$H" | grep -q "^HTTP/[0-9.]* 200"'
+          check "CSP stricte" 'echo "$H" | grep -i "^content-security-policy:" | grep -q "default-src '"'"'self'"'"'" && ! echo "$H" | grep -i "^content-security-policy:" | grep -q unsafe'
+          check "HSTS" 'echo "$H" | grep -qi "^strict-transport-security: max-age=63072000"'
+          check "X-Frame-Options DENY" 'echo "$H" | grep -qi "^x-frame-options: DENY"'
+          check "Referrer-Policy no-referrer" 'echo "$H" | grep -qi "^referrer-policy: no-referrer"'
+          S=$(curl -sS -D - -o /dev/null "$U/api/session")
+          check "cookie __Host-sid HttpOnly Secure SameSite=Strict" 'echo "$S" | grep -i "^set-cookie: __Host-sid=" | grep -i "HttpOnly" | grep -i "Secure" | grep -qi "SameSite=Strict"'
+          check "clé publique servie" 'curl -sS "$U/api/notes/pubkey" | grep -q "\"kid\""'
+          C=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -H "content-type: application/json" -H "origin: $U" "$U/api/notes/login" -d "{}")
+          check "écriture sans session ni CSRF refusée ($C)" '[ "$C" = 401 ] || [ "$C" = 403 ]'
+          A=$(curl -s -o /dev/null -w "%{http_code}" https://scodocprime-auth.florian-taesch-wolffer-gaming.workers.dev/pubkey || true)
+          check "Worker auth injoignable depuis Internet ($A)" '[ "$A" != 200 ]'
+          exit $fail

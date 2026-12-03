@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/run.mjs"
+    "build": "node scripts/build-assets.mjs",
+    "test": "node scripts/build-assets.mjs && node test/run.mjs"
   },
   "devDependencies": {
     "wrangler": "4.42.0"

@@ -5,6 +5,8 @@
 // - Il ne voit jamais un mot de passe en clair : il relaie une enveloppe chiffrée que seul le Worker auth ouvre.
 // - Aucun console.* et observabilité coupée : les corps de requête ne sont jamais journalisés.
 
+import FILES from "./assets.gen.js";
+
 const COOKIE = "__Host-sid";
 const SESSION_TTL = 30 * 24 * 3600 * 1000;
 const TOUCH_EVERY = 3600 * 1000;
@@ -222,6 +224,26 @@ async function api(req, env, now) {
   throw new HttpError(404, "Introuvable");
 }
 
+// ---------------------------------------------------------------------------
+// Fichiers du site (embarqués dans le Worker par scripts/build-assets.mjs)
+// ---------------------------------------------------------------------------
+
+const decoded = new Map();
+function fileBytes(key) {
+  if (!decoded.has(key)) decoded.set(key, Uint8Array.from(atob(FILES[key].b64), (c) => c.charCodeAt(0)));
+  return decoded.get(key);
+}
+
+function serveFile(req, url) {
+  const key = url.pathname === "/" ? "/index.html" : url.pathname;
+  const f = Object.prototype.hasOwnProperty.call(FILES, key) ? FILES[key] : null;
+  if (!f) return new Response("Introuvable", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+  const headers = { "content-type": f.type, etag: f.etag, "cache-control": "no-cache" };
+  if (key === "/sw.js") headers["Service-Worker-Allowed"] = "/";
+  if (req.headers.get("if-none-match") === f.etag) return new Response(null, { status: 304, headers });
+  return new Response(req.method === "HEAD" ? null : fileBytes(key), { status: 200, headers });
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -239,12 +261,6 @@ export default {
       }
     }
     if (req.method === "POST") return withSecurity(json({ error: "Méthode refusée" }, 405), { noStore: true });
-    const res = await env.ASSETS.fetch(req);
-    const out = withSecurity(res);
-    if (url.pathname === "/sw.js") {
-      out.headers.set("Cache-Control", "no-cache");
-      out.headers.set("Service-Worker-Allowed", "/");
-    }
-    return out;
+    return withSecurity(serveFile(req, url));
   },
 };

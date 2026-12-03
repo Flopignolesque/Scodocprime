@@ -150,6 +150,7 @@ function scanDir(dir, needles, hits) {
 }
 
 async function main() {
+  execFileSync(process.execPath, [path.join(WEB, "scripts/build-assets.mjs")], { stdio: "inherit" });
   (await import("./static.test.mjs")).default({ ok, section, ROOT });
   const secrets = await genSecrets();
   fs.rmSync(PERSIST, { recursive: true, force: true });

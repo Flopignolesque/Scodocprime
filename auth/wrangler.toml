@@ -12,11 +12,11 @@ logpush = false
 [observability]
 enabled = false
 
-# La CI remplace l'identifiant par celui de la vraie base « scodocprime-auth ».
+
 [[d1_databases]]
 binding = "AUTH_DB"
 database_name = "scodocprime-auth"
-database_id = "00000000-0000-0000-0000-00000000a017"
+database_id = "c925197a-d458-4cf7-934f-5b73059a615e"
 migrations_dir = "migrations"
 
 # Purge des nonces et compteurs expirés.

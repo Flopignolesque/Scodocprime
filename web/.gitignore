@@ -3,3 +3,4 @@
 .wrangler-test/
 node_modules/
 deploy.log
+src/assets.gen.js
