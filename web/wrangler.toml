@@ -1,0 +1,27 @@
+# Worker « web » : site installable (PWA) + passerelle /api.
+name = "scodocprime-web"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+# Logs et observabilité coupés : ce Worker relaie les enveloppes d'identifiants.
+logpush = false
+[observability]
+enabled = false
+
+# Le Worker passe AVANT les fichiers statiques : il ajoute les en-têtes de sécurité partout.
+[assets]
+directory = "public"
+binding = "ASSETS"
+run_worker_first = true
+
+# Base du serveur des paris (sessions web, limites). Même base que server/wrangler.toml.
+[[d1_databases]]
+binding = "DB"
+database_name = "scodocprime"
+database_id = "8a0ef921-c862-49f0-a4f8-3e5af864ffb0"
+
+[[services]]
+binding = "AUTH"
+service = "scodocprime-auth"

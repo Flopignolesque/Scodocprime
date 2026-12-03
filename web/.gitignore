@@ -1,0 +1,5 @@
+.dev.vars
+.wrangler/
+.wrangler-test/
+node_modules/
+deploy.log

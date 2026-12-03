@@ -1,0 +1,11 @@
+{
+  "name": "scodocprime-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.42.0"
+  }
+}

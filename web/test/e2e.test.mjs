@@ -1,0 +1,147 @@
+// Test navigateur (Chromium préinstallé, profil iPhone) : parcours complet + attaques XSS via le relevé.
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const SHOTS = process.env.SHOTS_DIR || null;
+
+export default async function ({ ok, section, BASE, fake, CANARY }) {
+  let chromium, devices;
+  try {
+    ({ chromium, devices } = require("playwright"));
+  } catch {
+    ok(false, "Playwright introuvable : test navigateur non joué");
+    return;
+  }
+  section("Navigateur : parcours et XSS");
+  fake.state.user = "xss.test";
+  fake.state.xss = true;
+
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ ...devices["iPhone 13"], locale: "fr-FR", serviceWorkers: "block" });
+  const page = await context.newPage();
+  const violations = [];
+  const pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
+  page.on("console", (m) => {
+    if (/Content Security Policy|Trusted Type/i.test(m.text())) violations.push(m.text());
+  });
+  page.on("dialog", (d) => d.accept());
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      window.__csp = (window.__csp || []).concat(e.violatedDirective + " " + e.blockedURI);
+    });
+  });
+
+  try {
+    await page.goto(BASE + "/");
+    await page.waitForSelector("#user");
+    ok(true, "écran de connexion affiché");
+
+    await page.fill("#user", "xss.test");
+    await page.fill("#pass", "mauvais");
+    await page.click("button[type=submit]");
+    await page.waitForFunction(() => document.querySelector(".form-error")?.textContent.length > 0);
+    ok((await page.textContent(".form-error")) === "Identifiant ou mot de passe incorrect", "mauvais mot de passe : message affiché");
+    ok((await page.inputValue("#pass")) === "", "champ mot de passe vidé après l'envoi");
+
+    await page.fill("#pass", CANARY);
+    await page.click("button[type=submit]");
+    await page.waitForSelector(".hero", { timeout: 20000 });
+    ok((await page.textContent(".avg-n")) === "13,42", "moyenne affichée");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "notes.png"), fullPage: true });
+
+    const body = await page.textContent("body");
+    ok(body.includes('<img src=x onerror="window.__xss=1">'), "nom et titres piégés affichés comme du texte brut");
+    ok((await page.evaluate(() => window.__xss)) === undefined, "aucun script injecté exécuté (window.__xss intact)");
+    ok((await page.locator("img, script:not([src])").count()) === 0, "aucune balise <img>/<script> injectée dans le DOM");
+    ok((await page.evaluate(() => [...document.querySelectorAll("[style]")].every((e) => !/javascript:/i.test(e.getAttribute("style"))))), "couleur piégée (javascript:) jamais appliquée");
+
+    const storage = await page.evaluate(() => ({ ls: localStorage.length, ss: sessionStorage.length }));
+    ok(storage.ls === 0 && storage.ss === 0, "rien dans localStorage ni sessionStorage");
+    const cookies = await context.cookies();
+    const sid = cookies.find((c) => c.name === "__Host-sid");
+    ok(sid && sid.httpOnly && sid.secure && sid.sameSite === "Strict", "cookie de session HttpOnly, Secure, SameSite=Strict");
+    ok(!(await page.evaluate(() => document.cookie)).includes("__Host-sid"), "cookie de session illisible par le JavaScript de la page");
+    const idb = await page.evaluate(
+      () =>
+        new Promise((res) => {
+          const r = indexedDB.open("scodocprime");
+          r.onsuccess = () => {
+            const t = r.result.transaction("kv").objectStore("kv");
+            const all = t.getAll();
+            const keys = t.getAllKeys();
+            t.transaction.oncomplete = () => res({ keys: keys.result, dump: JSON.stringify(all.result.map((v) => (v && v.ct ? Array.from(new Uint8Array(v.ct)) : String(v)))), devkey: all.result.find((v) => v instanceof CryptoKey) });
+          };
+        }),
+    );
+    ok(idb.keys.includes("sealed") && idb.keys.includes("devkey"), "blob scellé rangé dans IndexedDB");
+    ok(!idb.dump.includes(CANARY) && !idb.dump.includes("xss.test"), "IndexedDB ne contient ni le mot de passe ni l'identifiant en clair");
+    const extractable = await page.evaluate(
+      () =>
+        new Promise((res) => {
+          const r = indexedDB.open("scodocprime");
+          r.onsuccess = () => {
+            const g = r.result.transaction("kv").objectStore("kv").get("devkey");
+            g.onsuccess = async () => {
+              try {
+                await crypto.subtle.exportKey("raw", g.result);
+                res(true);
+              } catch {
+                res(g.result.extractable);
+              }
+            };
+          };
+        }),
+    );
+    ok(extractable === false, "clé de l'appareil non exportable");
+
+    // Rechargement : reconnexion automatique avec le blob scellé, sans retaper le mot de passe.
+    const nPosts = fake.state.log.filter((l) => l.method === "POST").length;
+    await page.reload();
+    await page.waitForSelector(".status:not(.is-off) .btn", { timeout: 20000 });
+    await page.waitForFunction(() => /À jour/.test(document.querySelector(".status")?.textContent || ""), null, { timeout: 20000 });
+    ok(fake.state.log.filter((l) => l.method === "POST").length > nPosts, "au rechargement : notes actualisées sans retaper le mot de passe");
+
+    await page.click("[data-tab=settings]");
+    await page.click(".btn.danger");
+    await page.waitForSelector("#user");
+    const after = await page.evaluate(
+      () =>
+        new Promise((res) => {
+          const r = indexedDB.open("scodocprime");
+          r.onupgradeneeded = () => res("vide");
+          r.onsuccess = () => res(r.result.objectStoreNames.length ? "reste" : "vide");
+        }),
+    );
+    ok(after === "vide", "« Se déconnecter et tout effacer » vide IndexedDB");
+
+    const csp = await page.evaluate(() => window.__csp || []);
+    ok(csp.length === 0 && violations.length === 0, "aucune violation de CSP pendant le parcours" + (csp.length ? " : " + csp.join(", ") : ""));
+    ok(pageErrors.length === 0, "aucune erreur JavaScript" + (pageErrors.length ? " : " + pageErrors.join(" | ") : ""));
+
+    // Le service worker doit pouvoir s'enregistrer malgré Trusted Types.
+    const ctx2 = await browser.newContext({ ...devices["iPhone 13"] });
+    const p2 = await ctx2.newPage();
+    await p2.goto(BASE + "/");
+    const swOk = await p2.evaluate(async () => {
+      const reg = await navigator.serviceWorker.ready;
+      return !!reg.active || !!reg.installing || !!reg.waiting;
+    });
+    ok(swOk, "service worker enregistré (PWA installable)");
+    const cachedApi = await p2.evaluate(async () => {
+      const keys = await caches.keys();
+      for (const k of keys) for (const r of await (await caches.open(k)).keys()) if (new URL(r.url).pathname.startsWith("/api/")) return true;
+      return false;
+    });
+    ok(!cachedApi, "aucune réponse /api dans le cache du service worker");
+    await ctx2.close();
+  } catch (e) {
+    ok(false, "parcours navigateur : " + e.message);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "erreur.png") }).catch(() => {});
+  } finally {
+    fake.state.xss = false;
+    await browser.close();
+  }
+}

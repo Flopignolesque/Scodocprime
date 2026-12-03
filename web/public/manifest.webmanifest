@@ -1,0 +1,17 @@
+{
+  "name": "ScoDoc Prime",
+  "short_name": "ScoDoc Prime",
+  "description": "Tes notes de l'IUT de Blagnac",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F1FA",
+  "theme_color": "#3355CC",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
