@@ -50,26 +50,23 @@ import kotlin.random.Random
 // Stylisation niveau 2 : transitions, moyenne animée, chargement, écrans
 // =====================================================================
 
-enum class Trans { Slide, Vertical, Zoom, Fade, Glitch, Warp, Bubble, Curtain, Prism }
-enum class MoyAnim { CountUp, Slot, Type }
+enum class Trans { Slide, Vertical, Zoom, Glitch, Warp, Bubble, Curtain }
+enum class MoyAnim { CountUp, Slot }
 
 val ThemeSpec.transition: Trans
     get() = when (id) {
         "cosmos" -> Trans.Warp
         "aquarium" -> Trans.Bubble
         "noiror" -> Trans.Curtain
-        "hologramme" -> Trans.Prism
-        "glitch", "terminal", "arcenciel" -> Trans.Glitch
-        "casino", "pixel", "bureau98", "sport" -> Trans.Vertical
-        "cosmos", "aurore", "vaporwave", "synthwave", "hologramme", "divin", "neant", "aquarium" -> Trans.Zoom
-        "copie", "journal", "mamie", "philo", "noir", "noiror" -> Trans.Fade
+        "arcenciel" -> Trans.Glitch
+        "casino", "bureau98" -> Trans.Vertical
+        "divin", "neant" -> Trans.Zoom
         else -> Trans.Slide
     }
 
 val ThemeSpec.moyAnim: MoyAnim
     get() = when (id) {
         "casino" -> MoyAnim.Slot
-        "terminal", "noir", "glitch", "pixel" -> MoyAnim.Type
         else -> MoyAnim.CountUp
     }
 
@@ -78,16 +75,9 @@ data class ScreenTexts(val loginTitle: String, val loginSubtitle: String, val lo
 
 val ThemeSpec.screenTexts: ScreenTexts
     get() = when (id) {
-        "terminal" -> ScreenTexts("login: _", "Authentification requise sur scodoc.iut", "> ACCESS DENIED — scan biométrique requis")
         "casino" -> ScreenTexts("CASINO ROYAL", "Présentez votre carte de membre", "🔒 Coffre-fort verrouillé")
-        "noir" -> ScreenTexts("Affaire n°20", "Montrez-moi vos papiers.", "Le dossier est sous scellés.")
-        "glitch" -> ScreenTexts("ScoD̷oc P̸rime", "C̶o̷n̸n̴e̵x̶i̵o̷n̸…", "ERREUR 403 : accès verrouillé")
-        "journal" -> ScreenTexts("Le Petit Scodocien", "Abonnez-vous pour lire la suite", "Article réservé aux abonnés")
         "kawaii" -> ScreenTexts("Blagnion-chan UwU", "Connecte-toi senpai~ (◕‿◕✿)", "C'est verrouillé… baka !")
         "bureau98" -> ScreenTexts("Bienvenue", "Tapez votre nom d'utilisateur et mot de passe", "Ordinateur verrouillé. Appuyez sur Ctrl+Alt+Suppr.")
-        "pixel" -> ScreenTexts("SCODOC QUEST", "PRESS START", "PAUSE")
-        "sport" -> ScreenTexts("LIGUE DES NOTES", "Contrôle des billets à l'entrée", "VESTIAIRES FERMÉS")
-        "mamie" -> ScreenTexts("Chez Mamie", "Essuie tes pieds avant d'entrer mon chéri", "Mamie fait la sieste")
         "divin" -> ScreenTexts("Les portes du ciel", "Saint Pierre vérifie ton identité", "Le paradis est fermé pour l'instant")
         "neant" -> ScreenTexts("·", "…", "·")
         "cosmos" -> ScreenTexts("Station Blagnion", "Séquence d'amarrage", "Sas verrouillé")
@@ -104,7 +94,6 @@ fun AnimatedContentTransitionScope<*>.themedTransition(t: Trans, forward: Boolea
             (slideOutVertically(tween(300)) { -it * dir / 2 } + fadeOut())
         Trans.Zoom -> (scaleIn(tween(380), initialScale = 0.85f) + fadeIn(tween(380))) togetherWith
             (scaleOut(tween(260), targetScale = 1.1f) + fadeOut(tween(260)))
-        Trans.Fade -> fadeIn(tween(420)) togetherWith fadeOut(tween(300))
         // Cosmos : saut en hyperespace (la page arrive du fond, l'ancienne file vers nous)
         Trans.Warp -> (scaleIn(tween(480, easing = FastOutSlowInEasing), initialScale = 0.55f) + fadeIn(tween(420))) togetherWith
             (scaleOut(tween(320), targetScale = 1.7f) + fadeOut(tween(260)))
@@ -114,9 +103,6 @@ fun AnimatedContentTransitionScope<*>.themedTransition(t: Trans, forward: Boolea
         // Noir & or : fondu lent et feutré, la page se pose
         Trans.Curtain -> (fadeIn(tween(520)) + scaleIn(tween(520, easing = FastOutSlowInEasing), initialScale = 1.05f)) togetherWith
             (fadeOut(tween(320)) + scaleOut(tween(320), targetScale = 0.97f))
-        // Hologramme : la carte glisse et se rétracte comme un reflet
-        Trans.Prism -> (slideInHorizontally(tween(380, easing = FastOutSlowInEasing)) { it * dir / 2 } + scaleIn(tween(380), initialScale = 0.9f) + fadeIn(tween(300))) togetherWith
-            (slideOutHorizontally(tween(300)) { -it * dir / 2 } + scaleOut(tween(300), targetScale = 0.9f) + fadeOut(tween(240)))
         Trans.Glitch -> (fadeIn(tween(60)) + slideInHorizontally(tween(140)) { (it * 0.04f * dir).toInt() }) togetherWith fadeOut(tween(60))
     }
 }
@@ -146,19 +132,12 @@ fun AnimatedMoyenne(value: String?, style: TextStyle, modifier: Modifier = Modif
                 }
                 shown = final
             }
-            MoyAnim.Type -> {
-                for (i in 1..final.length) {
-                    shown = final.take(i) + "_"
-                    delay(110)
-                }
-                shown = final
-            }
         }
     }
     Text(shown.ifEmpty { " " }, style = style, modifier = modifier)
 }
 
-/** Indicateur « tirer pour actualiser » : l'emoji du thème qui tourne (barre de progression pour Terminal). */
+/** Indicateur « tirer pour actualiser » : l'emoji du thème qui tourne. */
 @Composable
 fun ThemedRefreshIndicator(refreshing: Boolean, fraction: Float, modifier: Modifier = Modifier) {
     val spec = LocalAppTheme.current
@@ -168,19 +147,14 @@ fun ThemedRefreshIndicator(refreshing: Boolean, fraction: Float, modifier: Modif
     val visible = if (refreshing) 1f else fraction.coerceIn(0f, 1f)
     Box(
         modifier.padding(top = 12.dp).graphicsLayer { alpha = visible; translationY = (visible - 1f) * 60f }
-            .size(if (spec.id == "terminal") 120.dp else 48.dp, 48.dp).clip(if (spec.id == "terminal") MaterialTheme.shapes.small else CircleShape)
+            .size(48.dp).clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
-        if (spec.id == "terminal") {
-            val n = if (refreshing) ((spin / 45f).toInt() % 9) else (fraction * 8).toInt().coerceIn(0, 8)
-            Text("[" + "#".repeat(n) + "-".repeat(8 - n) + "]", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
-        } else {
-            Text(
-                spec.emoji, fontSize = 24.sp,
-                modifier = Modifier.graphicsLayer { rotationZ = if (refreshing) spin else fraction * 270f },
-            )
-        }
+        Text(
+            spec.emoji, fontSize = 24.sp,
+            modifier = Modifier.graphicsLayer { rotationZ = if (refreshing) spin else fraction * 270f },
+        )
     }
 }
 
