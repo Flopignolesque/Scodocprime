@@ -43,6 +43,7 @@ fun normalizeCourses(json: String, dept: String, week: IsoWeek, durations: Map<S
         val c = r.getJSONObject("course")
         val day = dayRefOf(r.getString("day")) ?: continue
         val type = c.optString("type", "")
+        if (!r.has("start_time") || r.isNull("start_time")) continue
         val start = r.getInt("start_time")
         val tutors = LinkedHashSet<String>()
         r.strOrNull("tutor")?.let { tutors += it }

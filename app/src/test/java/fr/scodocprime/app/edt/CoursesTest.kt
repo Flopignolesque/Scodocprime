@@ -103,4 +103,13 @@ class CoursesTest {
         assertTrue(isExam(rt[0].copy(graded = false, type = "ExamTP240")))
         assertFalse(isExam(rt[0].copy(graded = false, type = "TP240")))
     }
+
+    @Test
+    fun skipsCourseWithoutStartTimeInsteadOfFailingTheWeek() {
+        val arr = org.json.JSONArray(fixture("sc-RT-2026-48.json"))
+        arr.getJSONObject(0).remove("start_time")
+        arr.getJSONObject(1).put("start_time", org.json.JSONObject.NULL)
+        val list = normalizeCourses(arr.toString(), "RT", w48, consRT)
+        assertEquals(113, list.size)
+    }
 }
