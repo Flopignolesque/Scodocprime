@@ -47,6 +47,8 @@ fun EdtTab(vm: MainViewModel) {
         if (index != null && t is Target.Group && t.key == prefs.edtGroup && savedGroupOrNull(index, t.key) == null) picking = true
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { evm.refreshOnResume() }
+    val tick = vm.edtRefreshTick
+    LaunchedEffect(tick) { if (tick > 0) evm.refresh() }
     BackHandler(enabled = picking && hasSaved) { picking = false }
 
     EdtSurface {

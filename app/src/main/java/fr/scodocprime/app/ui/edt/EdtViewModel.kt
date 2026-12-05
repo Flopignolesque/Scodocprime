@@ -163,6 +163,14 @@ class EdtViewModel(app: Application) : AndroidViewModel(app) {
         load(week, silent = false)
     }
 
+    /** Bouton Actualiser : tout recharger (arbre des groupes, semaine affichée, menu). */
+    fun refresh() {
+        if (dept == null) return
+        loadMeta()
+        load(week, silent = data.status == LoadStatus.Ready)
+        if (prefs.edtShowMenu) loadMenu()
+    }
+
     /** Au retour dans l'appli : recharge en douce si les données ont plus de 5 min. */
     fun refreshOnResume() {
         if (dept == null) return

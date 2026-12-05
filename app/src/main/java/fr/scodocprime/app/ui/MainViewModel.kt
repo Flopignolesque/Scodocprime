@@ -136,8 +136,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var theme by mutableStateOf(prefs.theme)
         private set
+    /** Incrémenté par le bouton Actualiser quand l'onglet EDT est ouvert. */
+    var edtRefreshTick by mutableStateOf(0)
     // Collection de thèmes
-    var activeTheme by mutableStateOf(prefs.activeTheme)
+    // Thème supprimé encore enregistré : on repasse sur Normal pour que l'écran Thèmes l'entoure.
+    var activeTheme by mutableStateOf(Themes.byId(prefs.activeTheme).id.also { if (it != prefs.activeTheme) prefs.activeTheme = it })
         private set
     var baseUrl by mutableStateOf(prefs.baseUrl)
         private set

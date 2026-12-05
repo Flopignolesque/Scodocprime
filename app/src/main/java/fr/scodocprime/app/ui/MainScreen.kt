@@ -127,7 +127,7 @@ private fun Tabs(vm: MainViewModel) {
                     if (vm.tab == Tab.News && vm.unreadCount > 0) {
                         IconButton(onClick = { vm.markAllRead() }) { Icon(Icons.Default.Done, "Tout marquer comme lu") }
                     }
-                    IconButton(onClick = { vm.refresh() }) { Icon(Icons.Default.Refresh, "Actualiser") }
+                    IconButton(onClick = { if (vm.tab == Tab.Edt) vm.edtRefreshTick++ else vm.refresh() }) { Icon(Icons.Default.Refresh, "Actualiser") }
                     IconButton(onClick = { vm.open(Route.Settings) }) { Icon(Icons.Default.Settings, "Paramètres") }
                 },
             )
